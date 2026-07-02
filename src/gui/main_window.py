@@ -13,11 +13,8 @@ from PySide6.QtWidgets import (
     QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar
 )
 
-from ..core.can_core import CANCore, ConnectionState
-from ..core.dbc_manager import DBCManager
-from ..core.log_manager import LogManager
-from ..core.filter_manager import FilterManager
-from ..core.message import CANMessage, Direction
+from .adapters import QtCANCore, QtDBCManager, QtLogManager, QtFilterManager
+from ..core.message import CANMessage, Direction, ConnectionState
 
 from .trace_view import TraceView
 from .dbc_browser import DBCBrowser
@@ -37,10 +34,10 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1200, 800)
 
         # Core components
-        self._can_core = CANCore()
-        self._dbc_manager = DBCManager()
-        self._log_manager = LogManager()
-        self._filter_manager = FilterManager()
+        self._can_core = QtCANCore(self)
+        self._dbc_manager = QtDBCManager(self)
+        self._log_manager = QtLogManager(self)
+        self._filter_manager = QtFilterManager(self)
 
         # UI Components
         self._trace_view = TraceView(self)

@@ -1,57 +1,35 @@
-"""Main entry point for CANalyzer package."""
+"""Main entry point for CANalyzer package.
+
+Supports both GUI and CLI modes:
+  - GUI mode:     python -m src
+  - CLI record:   python -m src --mode record --config config.json
+  - CLI playback: python -m src --mode playback --file data.asc
+  - Daemon mode:  python -m src --mode daemon --config config.json
+"""
 
 import sys
-import logging
-from pathlib import Path
-
-from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-
-from .gui.main_window import MainWindow
-
-
-def setup_logging():
-    """Setup application logging."""
-    log_dir = Path(__file__).parent.parent.parent / "logs"
-    log_dir.mkdir(exist_ok=True)
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.StreamHandler(sys.stdout),
-            logging.FileHandler(log_dir / "canalyzer.log", encoding='utf-8')
-        ]
-    )
 
 
 def main():
-    """Main application entry point."""
-    setup_logging()
-    logger = logging.getLogger(__name__)
-    logger.info("Starting CANalyzer...")
+    """Main entry point - routes to GUI or CLI based on arguments."""
+    # Check if CLI mode is requested
+    cli_modes = ('record', 'playback', 'daemon')
+    is_cli = any(arg.startswith('--mode') for arg in sys.argv)
+    if is_cli:
+        for i, arg in enumerate(sys.argv):
+            if arg == '--mode' and i + 1 < len(sys.argv) and sys.argv[i + 1] in cli_modes:
+                is_cli = True
+                break
 
-    # Enable High DPI scaling
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-
-    app = QApplication(sys.argv)
-    app.setApplicationName("CANalyzer")
-    app.setApplicationVersion("0.1.0")
-    app.setOrganizationName("CANalyzer")
-
-    # Set default font
-    font = QFont("Segoe UI", 9)
-    app.setFont(font)
-
-    window = MainWindow()
-    window.show()
-
-    logger.info("CANalyzer started successfully")
-    sys.exit(app.exec())
+    if is_cli:
+        # CLI mode - no PySide6 dependency
+        from .cli import main as cli_main
+        return cli_main()
+    else:
+        # GUI mode
+        from .main import main as gui_main
+        return gui_main()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

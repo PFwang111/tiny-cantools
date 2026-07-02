@@ -1,13 +1,13 @@
 """Log Manager for CANalyzer - handles recording and playback of CAN messages."""
 
 import logging
+import threading
 import time
 from typing import Optional, List, Callable
 from pathlib import Path
 from datetime import datetime
 
-from PySide6.QtCore import QObject, Signal, QThread, QMutex, QMutexLocker
-
+from .base import EventEmitter
 from .message import CANMessage, Direction
 
 logger = logging.getLogger(__name__)
@@ -145,28 +145,32 @@ class ASCReader:
         return messages
 
 
-class PlaybackEngine(QThread):
+class PlaybackEngine(threading.Thread):
     """Playback engine for ASC/BLF files."""
 
-    message_ready = Signal(CANMessage)
-    playback_started = Signal()
-    playback_stopped = Signal()
-    playback_progress = Signal(float)  # 0.0 - 1.0
-    playback_finished = Signal()
-
     def __init__(self, messages: List[CANMessage], speed: float = 1.0, loop: bool = False):
-        super().__init__()
+        super().__init__(daemon=True)
         self.messages = messages
         self.speed = speed
         self.loop = loop
         self.current_index = 0
         self.running = False
         self.paused = False
-        self._mutex = QMutex()
+        self._lock = threading.Lock()
+        # EventEmitter for callbacks
+        self._emitter = EventEmitter()
+
+    def on(self, event: str, callback: Callable):
+        """Register event callback."""
+        self._emitter.on(event, callback)
+
+    def _emit(self, event: str, *args):
+        """Emit event to callbacks."""
+        self._emitter.emit(event, *args)
 
     def run(self):
         self.running = True
-        self.playback_started.emit()
+        self._emit('playback_started')
 
         while self.running:
             if not self.messages:
@@ -176,7 +180,7 @@ class PlaybackEngine(QThread):
             first_msg_time = self.messages[0].timestamp
 
             while self.running and self.current_index < len(self.messages):
-                with QMutexLocker(self._mutex):
+                with self._lock:
                     if self.paused:
                         time.sleep(0.01)
                         continue
@@ -191,35 +195,36 @@ class PlaybackEngine(QThread):
                     time.sleep(sleep_time)
                     continue
 
-                self.message_ready.emit(msg)
+                self._emit('message_ready', msg)
 
-                with QMutexLocker(self._mutex):
+                with self._lock:
                     self.current_index += 1
                     progress = self.current_index / len(self.messages)
 
-                self.playback_progress.emit(progress)
+                self._emit('playback_progress', progress)
 
             if not self.loop:
                 break
 
-            with QMutexLocker(self._mutex):
+            with self._lock:
                 self.current_index = 0
 
         self.running = False
-        self.playback_finished.emit()
-        self.playback_stopped.emit()
+        self._emit('playback_finished')
+        self._emit('playback_stopped')
 
     def pause(self):
-        with QMutexLocker(self._mutex):
+        with self._lock:
             self.paused = not self.paused
 
     def stop(self):
         self.running = False
-        self.wait(1000)
+        if self.is_alive():
+            self.join(timeout=1.0)
 
     def seek(self, timestamp: float):
         """Seek to message closest to timestamp."""
-        with QMutexLocker(self._mutex):
+        with self._lock:
             for i, msg in enumerate(self.messages):
                 if msg.timestamp >= timestamp:
                     self.current_index = i
@@ -227,19 +232,12 @@ class PlaybackEngine(QThread):
 
     def set_speed(self, speed: float):
         """Set playback speed."""
-        with QMutexLocker(self._mutex):
+        with self._lock:
             self.speed = max(0.1, speed)
 
 
-class LogManager(QObject):
+class LogManager(EventEmitter):
     """Log recording and playback manager."""
-
-    recording_started = Signal(str)
-    recording_stopped = Signal()
-    playback_started = Signal()
-    playback_stopped = Signal()
-    playback_progress = Signal(float)
-    playback_finished = Signal()
 
     def __init__(self):
         super().__init__()
@@ -247,6 +245,7 @@ class LogManager(QObject):
         self._recording = False
         self._playback_engine: Optional[PlaybackEngine] = None
         self._messages: List[CANMessage] = []
+        self._lock = threading.Lock()
 
     def start_recording(self, filepath: str, format: str = 'asc') -> bool:
         """Start recording to file."""
@@ -263,7 +262,7 @@ class LogManager(QObject):
                 self._writer.open()
 
             self._recording = True
-            self.recording_started.emit(filepath)
+            self.emit('recording_started', filepath)
             logger.info(f"Recording started: {filepath}")
             return True
 
@@ -277,7 +276,7 @@ class LogManager(QObject):
             self._writer.close()
             self._writer = None
         self._recording = False
-        self.recording_stopped.emit()
+        self.emit('recording_stopped')
         logger.info("Recording stopped")
 
     def write_message(self, msg: CANMessage):
@@ -290,8 +289,9 @@ class LogManager(QObject):
 
     def start_playback(self, filepath: str, speed: float = 1.0, loop: bool = False) -> bool:
         """Start playback from file."""
-        if self._playback_engine and self._playback_engine.isRunning():
-            return False
+        with self._lock:
+            if self._playback_engine and self._playback_engine.is_alive():
+                return False
 
         # Read messages from file
         ext = Path(filepath).suffix.lower()
@@ -306,13 +306,13 @@ class LogManager(QObject):
             return False
 
         self._playback_engine = PlaybackEngine(self._messages, speed, loop)
-        self._playback_engine.message_ready.connect(self._on_playback_message)
-        self._playback_engine.playback_stopped.connect(self.playback_stopped)
-        self._playback_engine.playback_progress.connect(self.playback_progress)
-        self._playback_engine.playback_finished.connect(self.playback_finished)
+        self._playback_engine.on('message_ready', self._on_playback_message)
+        self._playback_engine.on('playback_stopped', lambda: self.emit('playback_stopped'))
+        self._playback_engine.on('playback_progress', lambda p: self.emit('playback_progress', p))
+        self._playback_engine.on('playback_finished', lambda: self.emit('playback_finished'))
         self._playback_engine.start()
 
-        self.playback_started.emit()
+        self.emit('playback_started')
         logger.info(f"Playback started: {filepath} ({len(self._messages)} messages)")
         return True
 
@@ -344,4 +344,4 @@ class LogManager(QObject):
     def _on_playback_message(self, msg: CANMessage):
         """Handle playback message."""
         # This will be connected to CANCore or other consumers
-        pass
+        self.emit('playback_message', msg)

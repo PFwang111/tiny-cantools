@@ -5,7 +5,7 @@ import logging
 from typing import Dict, Optional, List, Tuple, Any
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal as QtSignal
+from .base import EventEmitter
 import cantools
 from cantools.database import Database, Message
 from cantools.database.can.signal import Signal as CanSignal
@@ -15,12 +15,8 @@ from .message import CANMessage, SignalValue
 logger = logging.getLogger(__name__)
 
 
-class DBCManager(QObject):
+class DBCManager(EventEmitter):
     """DBC database manager - parses and manages DBC files."""
-
-    database_loaded = QtSignal(str)      # DBC loaded successfully
-    database_unloaded = QtSignal(str)    # DBC unloaded
-    database_error = QtSignal(str, str)  # name, error message
 
     def __init__(self):
         super().__init__()
@@ -53,12 +49,12 @@ class DBCManager(QObject):
                     self.signal_map[full_name] = sig
 
             logger.info(f"Loaded DBC database: {name} ({len(db.messages)} messages, {len(self.signal_map)} signals)")
-            self.database_loaded.emit(name)
+            self.emit('database_loaded', name)
             return name
 
         except Exception as e:
             logger.error(f"Failed to load DBC {filepath}: {e}")
-            self.database_error.emit(filepath, str(e))
+            self.emit('database_error', filepath, str(e))
             return None
 
     def unload_database(self, name: str) -> bool:
@@ -77,7 +73,7 @@ class DBCManager(QObject):
                 self.signal_map.pop(full_name, None)
 
         logger.info(f"Unloaded DBC database: {name}")
-        self.database_unloaded.emit(name)
+        self.emit('database_unloaded', name)
         return True
 
     def get_database(self, name: str) -> Optional[Database]:

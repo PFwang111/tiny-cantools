@@ -5,8 +5,7 @@ from typing import Optional, List, Callable, Set
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from PySide6.QtCore import QObject, Signal
-
+from .base import EventEmitter
 from .message import CANMessage
 
 
@@ -29,10 +28,8 @@ class FilterRule:
     invert: bool = False  # If True, invert the match (exclude instead of include)
 
 
-class FilterManager(QObject):
+class FilterManager(EventEmitter):
     """Message filter manager."""
-
-    filters_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -53,7 +50,7 @@ class FilterManager(QObject):
             self._id_blacklist.add(can_id)
         else:
             self._id_whitelist.add(can_id)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
         return rule
 
     def add_id_range_filter(self, start_id: int, end_id: int, invert: bool = False) -> FilterRule:
@@ -64,7 +61,7 @@ class FilterManager(QObject):
             invert=invert
         )
         self._filters.append(rule)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
         return rule
 
     def add_channel_filter(self, channel: int, invert: bool = False) -> FilterRule:
@@ -75,7 +72,7 @@ class FilterManager(QObject):
             invert=invert
         )
         self._filters.append(rule)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
         return rule
 
     def add_direction_filter(self, tx_only: bool = False, invert: bool = False) -> FilterRule:
@@ -86,7 +83,7 @@ class FilterManager(QObject):
             invert=invert
         )
         self._filters.append(rule)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
         return rule
 
     def add_name_filter(self, pattern: str, invert: bool = False) -> FilterRule:
@@ -103,7 +100,7 @@ class FilterManager(QObject):
             invert=invert
         )
         self._filters.append(rule)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
         return rule
 
     def remove_filter(self, rule: FilterRule):
@@ -115,7 +112,7 @@ class FilterManager(QObject):
                 can_id, _ = rule.value
                 self._id_whitelist.discard(can_id)
                 self._id_blacklist.discard(can_id)
-        self.filters_changed.emit()
+        self.emit('filters_changed')
 
     def clear_filters(self):
         """Clear all filters."""
@@ -123,7 +120,7 @@ class FilterManager(QObject):
         self._id_whitelist.clear()
         self._id_blacklist.clear()
         self._name_pattern = None
-        self.filters_changed.emit()
+        self.emit('filters_changed')
 
     def apply_filter(self, msg: CANMessage) -> bool:
         """Apply all filters to a message. Returns True if message passes."""

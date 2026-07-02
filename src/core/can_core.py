@@ -1,28 +1,35 @@
 """CAN Core Engine for CANalyzer - manages CAN interface and message flow."""
 
 import logging
+import threading
 import time
 from typing import Optional, Callable, List
 from enum import Enum
 
-from PySide6.QtCore import QObject, Signal, QThread, QMutex, QMutexLocker
 import can
 
+from .base import EventEmitter
 from .message import CANMessage, Direction, ConnectionState
 
 logger = logging.getLogger(__name__)
 
 
-class CANReceiver(QThread):
+class CANReceiver(threading.Thread):
     """CAN message receiver thread."""
 
-    message_received = Signal(CANMessage)
-    error_occurred = Signal(str)
-
     def __init__(self, bus: can.BusABC):
-        super().__init__()
+        super().__init__(daemon=True)
         self.bus = bus
         self.running = False
+        self._emitter = EventEmitter()
+
+    def on(self, event: str, callback: Callable):
+        """Register event callback."""
+        self._emitter.on(event, callback)
+
+    def _emit(self, event: str, *args):
+        """Emit event to callbacks."""
+        self._emitter.emit(event, *args)
 
     def run(self):
         self.running = True
@@ -41,27 +48,21 @@ class CANReceiver(QThread):
                         data=can_msg.data,
                         direction=Direction.RX
                     )
-                    self.message_received.emit(msg)
+                    self._emit('message_received', msg)
             except can.CanError as e:
-                self.error_occurred.emit(f"CAN receive error: {e}")
+                self._emit('error_occurred', f"CAN receive error: {e}")
             except Exception as e:
                 if self.running:
-                    self.error_occurred.emit(f"Receive error: {e}")
+                    self._emit('error_occurred', f"Receive error: {e}")
 
     def stop(self):
         self.running = False
-        self.wait(500)
+        if self.is_alive():
+            self.join(timeout=1.0)
 
 
-class CANCore(QObject):
+class CANCore(EventEmitter):
     """CAN Core Engine - manages CAN interface and message flow."""
-
-    # Signals
-    message_received = Signal(CANMessage)       # Message received
-    message_sent = Signal(CANMessage)           # Message sent
-    state_changed = Signal(ConnectionState)     # Connection state changed
-    error_occurred = Signal(str)                # Error message
-    stats_updated = Signal(int, int)            # rx_count, tx_count
 
     def __init__(self):
         super().__init__()
@@ -70,7 +71,7 @@ class CANCore(QObject):
         self.receiver: Optional[CANReceiver] = None
         self._rx_count = 0
         self._tx_count = 0
-        self._mutex = QMutex()
+        self._lock = threading.Lock()
         self._last_message_times: dict = {}  # For cycle time calculation
 
     def connect(self, interface: str, channel: str, bitrate: int = 500000,
@@ -79,7 +80,7 @@ class CANCore(QObject):
         if self.state == ConnectionState.CONNECTED:
             self.disconnect()
 
-        self.state_changed.emit(ConnectionState.CONNECTING)
+        self.emit('state_changed', ConnectionState.CONNECTING)
 
         try:
             kwargs = {
@@ -97,18 +98,18 @@ class CANCore(QObject):
 
             # Start receiver thread
             self.receiver = CANReceiver(self.bus)
-            self.receiver.message_received.connect(self._on_message_received)
-            self.receiver.error_occurred.connect(self.error_occurred)
+            self.receiver.on('message_received', self._on_message_received)
+            self.receiver.on('error_occurred', lambda e: self.emit('error_occurred', e))
             self.receiver.start()
 
-            self.state_changed.emit(ConnectionState.CONNECTED)
+            self.emit('state_changed', ConnectionState.CONNECTED)
             logger.info(f"Connected to CAN: {interface} {channel} @ {bitrate}bps")
             return True
 
         except Exception as e:
             self.state = ConnectionState.ERROR
-            self.state_changed.emit(ConnectionState.ERROR)
-            self.error_occurred.emit(f"Connection failed: {e}")
+            self.emit('state_changed', ConnectionState.ERROR)
+            self.emit('error_occurred', f"Connection failed: {e}")
             logger.error(f"Failed to connect: {e}")
             return False
 
@@ -129,13 +130,13 @@ class CANCore(QObject):
         self._rx_count = 0
         self._tx_count = 0
         self._last_message_times.clear()
-        self.state_changed.emit(ConnectionState.DISCONNECTED)
+        self.emit('state_changed', ConnectionState.DISCONNECTED)
         logger.info("Disconnected from CAN")
 
     def send_message(self, msg: CANMessage) -> bool:
         """Send a CAN message."""
         if not self.bus or self.state != ConnectionState.CONNECTED:
-            self.error_occurred.emit("Not connected to CAN bus")
+            self.emit('error_occurred', "Not connected to CAN bus")
             return False
 
         try:
@@ -151,11 +152,11 @@ class CANCore(QObject):
             msg.direction = Direction.TX
             msg.timestamp = time.time()
             self._tx_count += 1
-            self.message_sent.emit(msg)
+            self.emit('message_sent', msg)
             return True
 
         except Exception as e:
-            self.error_occurred.emit(f"Send failed: {e}")
+            self.emit('error_occurred', f"Send failed: {e}")
             logger.error(f"Send error: {e}")
             return False
 
@@ -173,7 +174,7 @@ class CANCore(QObject):
 
     def _on_message_received(self, msg: CANMessage):
         """Handle received message."""
-        with QMutexLocker(self._mutex):
+        with self._lock:
             self._rx_count += 1
 
             # Calculate cycle time
@@ -184,8 +185,8 @@ class CANCore(QObject):
 
             msg.count = self._rx_count
 
-        self.message_received.emit(msg)
-        self.stats_updated.emit(self._rx_count, self._tx_count)
+        self.emit('message_received', msg)
+        self.emit('stats_updated', self._rx_count, self._tx_count)
 
     @property
     def is_connected(self) -> bool:
@@ -193,14 +194,14 @@ class CANCore(QObject):
 
     @property
     def rx_count(self) -> int:
-        with QMutexLocker(self._mutex):
+        with self._lock:
             return self._rx_count
 
     @property
     def tx_count(self) -> int:
-        with QMutexLocker(self._mutex):
+        with self._lock:
             return self._tx_count
 
     def get_available_interfaces(self) -> List[str]:
         """Get list of available CAN interfaces."""
-        return can.interfaces.VALID_INTERFACES
+        return list(can.interfaces.VALID_INTERFACES)

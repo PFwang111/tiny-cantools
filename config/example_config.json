@@ -1,0 +1,53 @@
+{
+  "mode": "record",
+  "channels": [
+    {
+      "name": "can0",
+      "interface": "socketcan",
+      "bitrate": 500000,
+      "fd": false,
+      "data_bitrate": 2000000
+    },
+    {
+      "name": "can1",
+      "interface": "socketcan",
+      "bitrate": 250000,
+      "fd": false,
+      "data_bitrate": 2000000
+    }
+  ],
+  "output": {
+    "directory": "/data/canlogs",
+    "format": "asc",
+    "file_prefix": "chassis",
+    "split_size_mb": 500,
+    "split_time_min": 60,
+    "max_files": 100,
+    "max_age_days": 7
+  },
+  "filter": {
+    "can_ids": [],
+    "id_ranges": [],
+    "channels": [],
+    "direction": "all",
+    "pgns": []
+  },
+  "j1939": {
+    "enabled": true,
+    "dbc": "/etc/canrecorder/j1939.dbc"
+  },
+  "daemon": {
+    "status_socket": "/var/run/canrecorder.sock",
+    "log_level": "info",
+    "auto_start": true,
+    "min_disk_space_mb": 1024,
+    "disk_check_interval_sec": 60
+  },
+  "playback_file": "",
+  "playback_speed": 1.0,
+  "playback_loop": false,
+  "playback_channel_map": {
+    "1": 0,
+    "2": 1
+  }
+}
