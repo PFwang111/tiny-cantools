@@ -1,0 +1,6 @@
+# Core dependencies for CANalyzer
+python-can>=4.3.0
+cantools>=39.0
+PySide6>=6.5.0
+pyqtgraph>=0.13.0
+numpy>=1.24.0

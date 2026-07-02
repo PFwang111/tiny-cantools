@@ -1,0 +1,518 @@
+"""Main Window for CANalyzer - integrates all components."""
+
+import logging
+import time
+from typing import Optional
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, QSettings, QDir
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QFont
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
+    QDockWidget, QLabel, QPushButton, QToolBar, QStatusBar,
+    QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar
+)
+
+from ..core.can_core import CANCore, ConnectionState
+from ..core.dbc_manager import DBCManager
+from ..core.log_manager import LogManager
+from ..core.filter_manager import FilterManager
+from ..core.message import CANMessage, Direction
+
+from .trace_view import TraceView
+from .dbc_browser import DBCBrowser
+from .connection_dialog import ConnectionDialog
+from .graphic_view import GraphicView
+from .send_panel import SendPanel
+
+logger = logging.getLogger(__name__)
+
+
+class MainWindow(QMainWindow):
+    """Main window of CANalyzer application."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("CANalyzer - CAN Bus Analysis Tool")
+        self.setMinimumSize(1200, 800)
+
+        # Core components
+        self._can_core = CANCore()
+        self._dbc_manager = DBCManager()
+        self._log_manager = LogManager()
+        self._filter_manager = FilterManager()
+
+        # UI Components
+        self._trace_view = TraceView(self)
+        self._dbc_browser = DBCBrowser(self._dbc_manager, self)
+
+        self._setup_ui()
+        self._setup_menus()
+        self._setup_toolbar()
+        self._setup_statusbar()
+        self._connect_signals()
+        self._load_settings()
+
+    def _setup_ui(self):
+        """Setup main window layout."""
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+
+        # DBC Browser dock
+        dbc_dock = QDockWidget("DBC Databases", self)
+        dbc_dock.setWidget(self._dbc_browser)
+        dbc_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.LeftDockWidgetArea, dbc_dock)
+
+        # Send Panel dock
+        self._send_panel = SendPanel(self._dbc_manager, self)
+        send_dock = QDockWidget("Send Panel", self)
+        send_dock.setWidget(self._send_panel)
+        send_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, send_dock)
+
+        # Tabify DBC and Send docks on left
+        self.tabifyDockWidget(dbc_dock, send_dock)
+        dbc_dock.raise_()
+
+        # Main area - splitter with Trace and Graphic views
+        self._main_splitter = QSplitter(Qt.Vertical)
+        self._main_splitter.addWidget(self._trace_view)
+        
+        self._graphic_view = GraphicView(self)
+        self._main_splitter.addWidget(self._graphic_view)
+        self._main_splitter.setStretchFactor(0, 2)
+        self._main_splitter.setStretchFactor(1, 1)
+        
+        layout.addWidget(self._main_splitter)
+
+    def _setup_menus(self):
+        """Setup menu bar."""
+        menubar = self.menuBar()
+
+        # File menu
+        file_menu = menubar.addMenu("&File")
+
+        load_dbc_action = QAction("&Load DBC...", self)
+        load_dbc_action.setShortcut(QKeySequence.Open)
+        load_dbc_action.triggered.connect(self._on_load_dbc)
+        file_menu.addAction(load_dbc_action)
+
+        file_menu.addSeparator()
+
+        start_rec_action = QAction("Start &Recording...", self)
+        start_rec_action.setShortcut("Ctrl+R")
+        start_rec_action.triggered.connect(self._on_start_recording)
+        file_menu.addAction(start_rec_action)
+
+        stop_rec_action = QAction("Sto&p Recording", self)
+        stop_rec_action.setShortcut("Ctrl+Shift+R")
+        stop_rec_action.triggered.connect(self._on_stop_recording)
+        file_menu.addAction(stop_rec_action)
+
+        file_menu.addSeparator()
+
+        load_playback_action = QAction("&Playback Log...", self)
+        load_playback_action.setShortcut("Ctrl+O")
+        load_playback_action.triggered.connect(self._on_load_playback)
+        file_menu.addAction(load_playback_action)
+
+        stop_playback_action = QAction("Stop Play&back", self)
+        stop_playback_action.setShortcut("Ctrl+Shift+O")
+        stop_playback_action.triggered.connect(self._on_stop_playback)
+        file_menu.addAction(stop_playback_action)
+
+        file_menu.addSeparator()
+
+        exit_action = QAction("E&xit", self)
+        exit_action.setShortcut(QKeySequence.Quit)
+        exit_action.triggered.connect(self.close)
+        file_menu.addAction(exit_action)
+
+        # Connection menu
+        conn_menu = menubar.addMenu("&Connection")
+
+        connect_action = QAction("&Connect...", self)
+        connect_action.setShortcut("Ctrl+K")
+        connect_action.triggered.connect(self._on_connect)
+        conn_menu.addAction(connect_action)
+
+        disconnect_action = QAction("&Disconnect", self)
+        disconnect_action.setShortcut("Ctrl+D")
+        disconnect_action.triggered.connect(self._on_disconnect)
+        conn_menu.addAction(disconnect_action)
+
+        # View menu
+        view_menu = menubar.addMenu("&View")
+
+        clear_trace_action = QAction("&Clear Trace", self)
+        clear_trace_action.setShortcut("Ctrl+L")
+        clear_trace_action.triggered.connect(self._trace_view.clear)
+        view_menu.addAction(clear_trace_action)
+
+        # Help menu
+        help_menu = menubar.addMenu("&Help")
+
+        about_action = QAction("&About", self)
+        about_action.triggered.connect(self._on_about)
+        help_menu.addAction(about_action)
+
+    def _setup_toolbar(self):
+        """Setup tool bar."""
+        toolbar = QToolBar("Main Toolbar")
+        self.addToolBar(toolbar)
+
+        self._connect_btn = QPushButton("🔌 Connect")
+        self._connect_btn.setToolTip("Connect to CAN bus (Ctrl+K)")
+        self._connect_btn.setCheckable(True)
+        self._connect_btn.clicked.connect(self._on_connect_toggle)
+        toolbar.addWidget(self._connect_btn)
+
+        self._disconnect_btn = QPushButton("🔌 Disconnect")
+        self._disconnect_btn.setToolTip("Disconnect from CAN bus")
+        self._disconnect_btn.clicked.connect(self._on_disconnect)
+        self._disconnect_btn.setEnabled(False)
+        toolbar.addWidget(self._disconnect_btn)
+
+        toolbar.addSeparator()
+
+        self._record_btn = QPushButton("🔴 Record")
+        self._record_btn.setToolTip("Start recording (Ctrl+R)")
+        self._record_btn.setCheckable(True)
+        self._record_btn.clicked.connect(self._on_record_toggle)
+        toolbar.addWidget(self._record_btn)
+
+        toolbar.addSeparator()
+
+        self._play_btn = QPushButton("▶ Play")
+        self._play_btn.setToolTip("Playback log file")
+        self._play_btn.clicked.connect(self._on_load_playback)
+        toolbar.addWidget(self._play_btn)
+
+        self._stop_play_btn = QPushButton("⏹ Stop")
+        self._stop_play_btn.setToolTip("Stop playback")
+        self._stop_play_btn.clicked.connect(self._on_stop_playback)
+        self._stop_play_btn.setEnabled(False)
+        toolbar.addWidget(self._stop_play_btn)
+
+        toolbar.addSeparator()
+
+        clear_btn = QPushButton("🗑 Clear")
+        clear_btn.setToolTip("Clear trace view")
+        clear_btn.clicked.connect(self._trace_view.clear)
+        toolbar.addWidget(clear_btn)
+
+    def _setup_statusbar(self):
+        """Setup status bar."""
+        self._statusbar = QStatusBar()
+        self.setStatusBar(self._statusbar)
+
+        self._conn_status = QLabel("Disconnected")
+        self._conn_status.setStyleSheet("color: red; font-weight: bold;")
+        self._statusbar.addWidget(self._conn_status)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._bitrate_label = QLabel("-")
+        self._statusbar.addWidget(self._bitrate_label)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._rx_label = QLabel("RX: 0")
+        self._statusbar.addWidget(self._rx_label)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._tx_label = QLabel("TX: 0")
+        self._statusbar.addWidget(self._tx_label)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._rec_label = QLabel("")
+        self._statusbar.addWidget(self._rec_label)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._dbc_label = QLabel("DBC: 0")
+        self._statusbar.addWidget(self._dbc_label)
+
+        # Progress bar for playback
+        self._progress = QProgressBar()
+        self._progress.setMaximumWidth(150)
+        self._progress.setVisible(False)
+        self._statusbar.addPermanentWidget(self._progress)
+
+        # Status update timer
+        self._status_timer = QTimer(self)
+        self._status_timer.timeout.connect(self._update_status)
+        self._status_timer.start(250)
+
+    def _connect_signals(self):
+        """Connect core signals to UI handlers."""
+        # CAN Core signals
+        self._can_core.message_received.connect(self._on_message_received)
+        self._can_core.message_sent.connect(self._on_message_sent)
+        self._can_core.state_changed.connect(self._on_state_changed)
+        self._can_core.error_occurred.connect(self._on_error)
+        self._can_core.stats_updated.connect(self._on_stats_updated)
+
+        # Log Manager signals
+        self._log_manager.recording_started.connect(self._on_recording_started)
+        self._log_manager.recording_stopped.connect(self._on_recording_stopped)
+        self._log_manager.playback_started.connect(self._on_playback_started)
+        self._log_manager.playback_stopped.connect(self._on_playback_stopped)
+        self._log_manager.playback_progress.connect(self._on_playback_progress)
+        self._log_manager.playback_finished.connect(self._on_playback_finished)
+
+        # DBC Manager signals
+        self._dbc_manager.database_loaded.connect(self._on_dbc_loaded)
+        self._dbc_manager.database_unloaded.connect(self._on_dbc_unloaded)
+
+        # Trace View signals
+        self._trace_view.send_requested.connect(self._on_send_from_trace)
+
+        # Send Panel signals
+        self._send_panel.message_send_requested.connect(self._on_send_message)
+
+        # DBC Browser signals
+        self._dbc_browser.signal_dragged.connect(self._on_signal_dragged_to_graphic)
+
+    def _on_message_received(self, msg: CANMessage):
+        """Handle received CAN message."""
+        # Apply DBC decoding
+        signals = self._dbc_manager.decode_message(msg.arbitration_id, msg.data)
+        if signals:
+            msg.signals = signals
+            msg.dbc_message = self._dbc_manager.get_message_by_id(msg.arbitration_id)
+
+        # Apply filter
+        if not self._filter_manager.apply_filter(msg):
+            return
+
+        # Record if active
+        if self._log_manager.is_recording():
+            self._log_manager.write_message(msg)
+
+        # Update graphic view with decoded signals
+        self._graphic_view.process_message(msg)
+
+        # Add to trace view
+        self._trace_view.add_message(msg)
+
+    def _on_message_sent(self, msg: CANMessage):
+        """Handle sent CAN message."""
+        self._trace_view.add_message(msg)
+
+    def _on_state_changed(self, state: ConnectionState):
+        """Handle connection state change."""
+        if state == ConnectionState.CONNECTED:
+            self._conn_status.setText("Connected")
+            self._conn_status.setStyleSheet("color: green; font-weight: bold;")
+            self._connect_btn.setChecked(True)
+            self._connect_btn.setText("🔌 Connected")
+            self._connect_btn.setEnabled(False)
+            self._disconnect_btn.setEnabled(True)
+        elif state == ConnectionState.DISCONNECTED:
+            self._conn_status.setText("Disconnected")
+            self._conn_status.setStyleSheet("color: red; font-weight: bold;")
+            self._connect_btn.setChecked(False)
+            self._connect_btn.setText("🔌 Connect")
+            self._connect_btn.setEnabled(True)
+            self._disconnect_btn.setEnabled(False)
+            self._bitrate_label.setText("-")
+        elif state == ConnectionState.ERROR:
+            self._conn_status.setText("Error")
+            self._conn_status.setStyleSheet("color: orange; font-weight: bold;")
+            self._connect_btn.setChecked(False)
+            self._connect_btn.setText("🔌 Connect")
+            self._connect_btn.setEnabled(True)
+
+    def _on_stats_updated(self, rx_count: int, tx_count: int):
+        self._rx_label.setText(f"RX: {rx_count}")
+        self._tx_label.setText(f"TX: {tx_count}")
+
+    def _on_error(self, error: str):
+        logger.error(error)
+        self._statusbar.showMessage(f"Error: {error}", 5000)
+
+    def _on_connect_toggle(self):
+        if self._can_core.is_connected:
+            self._on_disconnect()
+        else:
+            self._on_connect()
+
+    def _on_connect(self):
+        dialog = ConnectionDialog(self)
+        if dialog.exec() != ConnectionDialog.Accepted:
+            self._connect_btn.setChecked(False)
+            return
+
+        settings = dialog.get_settings()
+        success = self._can_core.connect(
+            interface=settings['interface'],
+            channel=settings['channel'],
+            bitrate=settings['bitrate'],
+            fd=settings['fd'],
+            data_bitrate=settings['data_bitrate']
+        )
+
+        if success:
+            self._bitrate_label.setText(f"{settings['bitrate'] // 1000} kbps")
+            if settings['fd']:
+                self._bitrate_label.setText(
+                    f"{settings['bitrate'] // 1000} / {settings['data_bitrate'] // 1000} kbps (FD)"
+                )
+        else:
+            self._connect_btn.setChecked(False)
+
+    def _on_disconnect(self):
+        self._can_core.disconnect()
+        self._connect_btn.setChecked(False)
+
+    def _on_load_dbc(self):
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Load DBC File", "",
+            "DBC Files (*.dbc);;All Files (*.*)"
+        )
+        if filepath:
+            self._dbc_manager.load_database(filepath)
+
+    def _on_start_recording(self):
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Save Recording", "",
+            "ASC Files (*.asc);;All Files (*.*)"
+        )
+        if filepath:
+            if not filepath.endswith('.asc'):
+                filepath += '.asc'
+            self._log_manager.start_recording(filepath)
+
+    def _on_stop_recording(self):
+        self._log_manager.stop_recording()
+
+    def _on_record_toggle(self, checked: bool):
+        if checked:
+            self._on_start_recording()
+        else:
+            self._on_stop_recording()
+
+    def _on_recording_started(self, filepath: str):
+        self._rec_label.setText(f"🔴 Recording: {Path(filepath).name}")
+        self._record_btn.setChecked(True)
+        self._record_btn.setText("🔴 Recording")
+
+    def _on_recording_stopped(self):
+        self._rec_label.setText("")
+        self._record_btn.setChecked(False)
+        self._record_btn.setText("🔴 Record")
+
+    def _on_load_playback(self):
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Open Log File", "",
+            "ASC Files (*.asc);;BLF Files (*.blf);;All Files (*.*)"
+        )
+        if filepath:
+            self._log_manager.start_playback(filepath)
+            # Connect playback messages to trace view
+            self._log_manager._playback_engine.message_ready.connect(
+                self._on_message_received
+            )
+
+    def _on_stop_playback(self):
+        self._log_manager.stop_playback()
+
+    def _on_playback_started(self):
+        self._play_btn.setEnabled(False)
+        self._stop_play_btn.setEnabled(True)
+        self._progress.setVisible(True)
+        self._statusbar.showMessage("Playback started", 3000)
+
+    def _on_playback_stopped(self):
+        self._play_btn.setEnabled(True)
+        self._stop_play_btn.setEnabled(False)
+        self._progress.setVisible(False)
+
+    def _on_playback_progress(self, progress: float):
+        self._progress.setValue(int(progress * 100))
+
+    def _on_playback_finished(self):
+        self._progress.setVisible(False)
+        self._play_btn.setEnabled(True)
+        self._stop_play_btn.setEnabled(False)
+        self._statusbar.showMessage("Playback finished", 3000)
+
+    def _on_dbc_loaded(self, name: str):
+        self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
+        self._statusbar.showMessage(f"DBC loaded: {name}", 3000)
+
+    def _on_dbc_unloaded(self, name: str):
+        self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
+
+    def _on_send_from_trace(self, msg: CANMessage):
+        """Send a message from trace view context menu."""
+        if self._can_core.is_connected:
+            self._can_core.send_message(msg)
+        else:
+            QMessageBox.warning(self, "Not Connected", "Please connect to CAN bus first.")
+
+    def _on_send_message(self, msg: CANMessage):
+        """Send a message from send panel."""
+        if self._can_core.is_connected:
+            self._can_core.send_message(msg)
+        else:
+            QMessageBox.warning(self, "Not Connected", "Please connect to CAN bus first.")
+
+    def _on_signal_dragged_to_graphic(self, db_name: str, msg_name: str, sig_name: str):
+        """Add a signal to graphic view when dragged from DBC browser."""
+        full_name = f"{msg_name}.{sig_name}"
+        self._graphic_view.add_signal(full_name)
+        self._statusbar.showMessage(f"Added signal to plot: {full_name}", 3000)
+
+    def _update_status(self):
+        """Periodic status update."""
+        if self._can_core.is_connected:
+            rx = self._can_core.rx_count
+            tx = self._can_core.tx_count
+            self._rx_label.setText(f"RX: {rx}")
+            self._tx_label.setText(f"TX: {tx}")
+
+    def _on_about(self):
+        QMessageBox.about(self, "About CANalyzer",
+            "<h2>CANalyzer v0.1.0</h2>"
+            "<p>A lightweight, open-source CAN bus analysis tool.</p>"
+            "<p>Features:</p>"
+            "<ul>"
+            "<li>Real-time CAN message monitoring</li>"
+            "<li>DBC file parsing and signal decoding</li>"
+            "<li>ASC log recording and playback</li>"
+            "<li>Multi-interface support (SocketCAN, PCAN, Kvaser, etc.)</li>"
+            "</ul>"
+            "<p>Built with Python, PySide6, python-can, and cantools.</p>"
+        )
+
+    def _load_settings(self):
+        """Load application settings."""
+        settings = QSettings("CANalyzer", "CANalyzer")
+        geometry = settings.value("geometry")
+        if geometry:
+            self.restoreGeometry(geometry)
+        state = settings.value("windowState")
+        if state:
+            self.restoreState(state)
+
+    def _save_settings(self):
+        """Save application settings."""
+        settings = QSettings("CANalyzer", "CANalyzer")
+        settings.setValue("geometry", self.saveGeometry())
+        settings.setValue("windowState", self.saveState())
+
+    def closeEvent(self, event):
+        """Handle window close event."""
+        self._save_settings()
+        self._can_core.disconnect()
+        self._log_manager.stop_recording()
+        self._log_manager.stop_playback()
+        event.accept()
