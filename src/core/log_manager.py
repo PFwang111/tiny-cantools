@@ -7,10 +7,84 @@ from typing import Optional, List, Callable
 from pathlib import Path
 from datetime import datetime
 
+import can
+
 from .base import EventEmitter
 from .message import CANMessage, Direction
 
 logger = logging.getLogger(__name__)
+
+
+class BLFWriter:
+    """Write CAN messages to BLF (Binary Log File) format."""
+
+    def __init__(self, filepath: str):
+        self.filepath = filepath
+        self._writer = None
+
+    def open(self):
+        """Open BLF file for writing."""
+        self._writer = can.BLFWriter(self.filepath)
+        logger.info(f"BLF recording started: {self.filepath}")
+
+    def write_message(self, msg: CANMessage):
+        """Write a single CAN message to BLF."""
+        if not self._writer:
+            return
+
+        can_msg = can.Message(
+            timestamp=msg.timestamp,
+            arbitration_id=msg.arbitration_id,
+            data=msg.data,
+            is_extended_id=msg.is_extended_id,
+            is_fd=msg.is_fd,
+            dlc=msg.dlc,
+            channel=msg.channel,
+            is_error_frame=msg.is_error_frame,
+            is_rx=(msg.direction == Direction.RX),
+        )
+        self._writer.on_message_received(can_msg)
+
+    def close(self):
+        """Close BLF file."""
+        if self._writer:
+            self._writer.stop()
+            self._writer = None
+            logger.info("BLF recording stopped")
+
+
+class BLFReader:
+    """Read CAN messages from BLF format file."""
+
+    @staticmethod
+    def read(filepath: str) -> List[CANMessage]:
+        """Read all messages from a BLF file."""
+        messages = []
+        path = Path(filepath)
+        if not path.exists():
+            logger.error(f"BLF file not found: {filepath}")
+            return messages
+
+        try:
+            with can.BLFReader(filepath) as reader:
+                for can_msg in reader:
+                    msg = CANMessage(
+                        timestamp=can_msg.timestamp,
+                        channel=getattr(can_msg, 'channel', 0) or 0,
+                        arbitration_id=can_msg.arbitration_id,
+                        is_extended_id=can_msg.is_extended_id,
+                        is_fd=getattr(can_msg, 'is_fd', False),
+                        is_error_frame=can_msg.is_error_frame,
+                        dlc=can_msg.dlc,
+                        data=can_msg.data,
+                        direction=Direction.RX
+                    )
+                    messages.append(msg)
+            logger.info(f"Read {len(messages)} messages from BLF file: {filepath}")
+        except Exception as e:
+            logger.error(f"Failed to read BLF file: {e}")
+
+        return messages
 
 
 class ASCWriter:
@@ -253,8 +327,12 @@ class LogManager(EventEmitter):
             return False
 
         try:
-            if format.lower() == 'asc':
+            format_lower = format.lower()
+            if format_lower == 'asc':
                 self._writer = ASCWriter(filepath)
+                self._writer.open()
+            elif format_lower == 'blf':
+                self._writer = BLFWriter(filepath)
                 self._writer.open()
             else:
                 logger.warning(f"Format {format} not yet supported, using ASC")
@@ -263,7 +341,7 @@ class LogManager(EventEmitter):
 
             self._recording = True
             self.emit('recording_started', filepath)
-            logger.info(f"Recording started: {filepath}")
+            logger.info(f"Recording started: {filepath} ({format})")
             return True
 
         except Exception as e:
@@ -297,6 +375,8 @@ class LogManager(EventEmitter):
         ext = Path(filepath).suffix.lower()
         if ext == '.asc':
             self._messages = ASCReader.read(filepath)
+        elif ext == '.blf':
+            self._messages = BLFReader.read(filepath)
         else:
             logger.error(f"Unsupported playback format: {ext}")
             return False

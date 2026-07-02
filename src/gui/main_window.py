@@ -380,12 +380,17 @@ class MainWindow(QMainWindow):
     def _on_start_recording(self):
         filepath, _ = QFileDialog.getSaveFileName(
             self, "Save Recording", "",
-            "ASC Files (*.asc);;All Files (*.*)"
+            "Log Files (*.asc *.blf);;ASC Files (*.asc);;BLF Files (*.blf);;All Files (*.*)"
         )
         if filepath:
-            if not filepath.endswith('.asc'):
+            if filepath.endswith('.blf'):
+                format = 'blf'
+            elif not filepath.endswith('.asc'):
                 filepath += '.asc'
-            self._log_manager.start_recording(filepath)
+                format = 'asc'
+            else:
+                format = 'asc'
+            self._log_manager.start_recording(filepath, format=format)
 
     def _on_stop_recording(self):
         self._log_manager.stop_recording()
@@ -409,14 +414,12 @@ class MainWindow(QMainWindow):
     def _on_load_playback(self):
         filepath, _ = QFileDialog.getOpenFileName(
             self, "Open Log File", "",
-            "ASC Files (*.asc);;BLF Files (*.blf);;All Files (*.*)"
+            "Log Files (*.asc *.blf);;ASC Files (*.asc);;BLF Files (*.blf);;All Files (*.*)"
         )
         if filepath:
             self._log_manager.start_playback(filepath)
             # Connect playback messages to trace view
-            self._log_manager._playback_engine.message_ready.connect(
-                self._on_message_received
-            )
+            self._log_manager._core._playback_engine.on('message_ready', self._on_message_received)
 
     def _on_stop_playback(self):
         self._log_manager.stop_playback()
