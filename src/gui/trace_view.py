@@ -102,8 +102,33 @@ class TraceTableModel(QAbstractTableModel):
 
         return None
 
+    def add_messages(self, msgs: list):
+        """Add multiple messages to the trace in a single batch (much faster than add_message)."""
+        if not msgs:
+            return
+        
+        first_row = len(self._messages)
+        
+        # Trim if adding would exceed max_rows
+        total_after = first_row + len(msgs)
+        if total_after > self._max_rows:
+            # Remove oldest rows first
+            removed = total_after - self._max_rows
+            self.beginRemoveRows(QModelIndex(), 0, removed - 1)
+            self._messages = self._messages[removed:]
+            self.endRemoveRows()
+            first_row = len(self._messages)
+        
+        # Batch insert
+        last_row = first_row + len(msgs) - 1
+        self.beginInsertRows(QModelIndex(), first_row, last_row)
+        self._messages.extend(msgs)
+        for msg in msgs:
+            self._message_map[msg.arbitration_id] = msg
+        self.endInsertRows()
+
     def add_message(self, msg: CANMessage):
-        """Add a message to the trace."""
+        """Add a single message to the trace."""
         self.beginInsertRows(QModelIndex(), len(self._messages), len(self._messages))
         self._messages.append(msg)
         self._message_map[msg.arbitration_id] = msg
@@ -226,8 +251,15 @@ class TraceView(QWidget):
         self._scroll_timer.timeout.connect(self._auto_scroll)
         self._scroll_timer.start(100)
 
+    def add_messages(self, msgs: list):
+        """Add multiple messages to the trace view in a batch."""
+        if self._paused or not msgs:
+            return
+        self._model.add_messages(msgs)
+        self._row_count_label.setText(f"Rows: {len(self._model.get_messages())}")
+
     def add_message(self, msg: CANMessage):
-        """Add a message to the trace view."""
+        """Add a single message to the trace view."""
         if self._paused:
             return
         self._model.update_message(msg)

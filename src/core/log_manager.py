@@ -9,6 +9,7 @@ from datetime import datetime
 
 import can
 
+from .playback_engine import PlaybackEngine, SimplePlaybackEngine
 from .base import EventEmitter
 from .message import CANMessage, Direction
 
@@ -219,97 +220,6 @@ class ASCReader:
         return messages
 
 
-class PlaybackEngine(threading.Thread):
-    """Playback engine for ASC/BLF files."""
-
-    def __init__(self, messages: List[CANMessage], speed: float = 1.0, loop: bool = False):
-        super().__init__(daemon=True)
-        self.messages = messages
-        self.speed = speed
-        self.loop = loop
-        self.current_index = 0
-        self.running = False
-        self.paused = False
-        self._lock = threading.Lock()
-        # EventEmitter for callbacks
-        self._emitter = EventEmitter()
-
-    def on(self, event: str, callback: Callable):
-        """Register event callback."""
-        self._emitter.on(event, callback)
-
-    def _emit(self, event: str, *args):
-        """Emit event to callbacks."""
-        self._emitter.emit(event, *args)
-
-    def run(self):
-        self.running = True
-        self._emit('playback_started')
-
-        while self.running:
-            if not self.messages:
-                break
-
-            start_time = time.perf_counter()
-            first_msg_time = self.messages[0].timestamp
-
-            while self.running and self.current_index < len(self.messages):
-                with self._lock:
-                    if self.paused:
-                        time.sleep(0.01)
-                        continue
-                    idx = self.current_index
-
-                msg = self.messages[idx]
-                target_time = (msg.timestamp - first_msg_time) / self.speed
-                elapsed = time.perf_counter() - start_time
-
-                if target_time > elapsed:
-                    sleep_time = min(target_time - elapsed, 0.1)
-                    time.sleep(sleep_time)
-                    continue
-
-                self._emit('message_ready', msg)
-
-                with self._lock:
-                    self.current_index += 1
-                    progress = self.current_index / len(self.messages)
-
-                self._emit('playback_progress', progress)
-
-            if not self.loop:
-                break
-
-            with self._lock:
-                self.current_index = 0
-
-        self.running = False
-        self._emit('playback_finished')
-        self._emit('playback_stopped')
-
-    def pause(self):
-        with self._lock:
-            self.paused = not self.paused
-
-    def stop(self):
-        self.running = False
-        if self.is_alive():
-            self.join(timeout=1.0)
-
-    def seek(self, timestamp: float):
-        """Seek to message closest to timestamp."""
-        with self._lock:
-            for i, msg in enumerate(self.messages):
-                if msg.timestamp >= timestamp:
-                    self.current_index = i
-                    break
-
-    def set_speed(self, speed: float):
-        """Set playback speed."""
-        with self._lock:
-            self.speed = max(0.1, speed)
-
-
 class LogManager(EventEmitter):
     """Log recording and playback manager."""
 
@@ -386,7 +296,6 @@ class LogManager(EventEmitter):
             return False
 
         self._playback_engine = PlaybackEngine(self._messages, speed, loop)
-        self._playback_engine.on('message_ready', self._on_playback_message)
         self._playback_engine.on('playback_stopped', lambda: self.emit('playback_stopped'))
         self._playback_engine.on('playback_progress', lambda p: self.emit('playback_progress', p))
         self._playback_engine.on('playback_finished', lambda: self.emit('playback_finished'))
@@ -395,6 +304,18 @@ class LogManager(EventEmitter):
         self.emit('playback_started')
         logger.info(f"Playback started: {filepath} ({len(self._messages)} messages)")
         return True
+
+    def get_playback_batch(self, max_size: int = 100) -> list:
+        """Get a batch of messages from the playback queue (called by GUI thread)."""
+        if self._playback_engine:
+            return self._playback_engine.get_batch(max_size)
+        return []
+
+    def get_playback_qsize(self) -> int:
+        """Get approximate number of buffered playback messages."""
+        if self._playback_engine:
+            return self._playback_engine.qsize()
+        return 0
 
     def pause_playback(self):
         """Pause/resume playback."""

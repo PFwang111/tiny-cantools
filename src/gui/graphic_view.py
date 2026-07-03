@@ -154,8 +154,20 @@ class GraphicView(QWidget):
 
         self._plots[signal_name].add_point(timestamp, value)
 
+    def process_messages(self, msgs: list):
+        """Process multiple CAN messages in a batch (much faster than process_message)."""
+        if self._paused or not msgs:
+            return
+        for msg in msgs:
+            for sig_name, sig_value in msg.signals.items():
+                full_name = f"{msg.name}.{sig_name}"
+                if full_name in self._plots:
+                    self._plots[full_name].add_point(msg.timestamp, sig_value.physical_value)
+                elif sig_name in self._plots:
+                    self._plots[sig_name].add_point(msg.timestamp, sig_value.physical_value)
+
     def process_message(self, msg: CANMessage):
-        """Process a CAN message and update all matching signals."""
+        """Process a single CAN message and update all matching signals."""
         if self._paused:
             return
 

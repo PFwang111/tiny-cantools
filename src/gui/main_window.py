@@ -418,8 +418,7 @@ class MainWindow(QMainWindow):
         )
         if filepath:
             self._log_manager.start_playback(filepath)
-            # Connect playback messages to trace view
-            self._log_manager._core._playback_engine.on('message_ready', self._on_message_received)
+            # Playback messages are now pulled via QTimer batch (see _on_playback_batch)
 
     def _on_stop_playback(self):
         self._log_manager.stop_playback()
@@ -429,11 +428,46 @@ class MainWindow(QMainWindow):
         self._stop_play_btn.setEnabled(True)
         self._progress.setVisible(True)
         self._statusbar.showMessage("Playback started", 3000)
+        # Start playback polling timer (50ms batch)
+        self._playback_timer = QTimer(self)
+        self._playback_timer.timeout.connect(self._on_playback_batch)
+        self._playback_timer.start(50)
+
+    def _on_playback_batch(self):
+        """Poll playback queue and process messages in batches."""
+        if not self._log_manager._core._playback_engine:
+            return
+        batch = self._log_manager.get_playback_batch(max_size=100)
+        if not batch:
+            return
+        # Batch process: decode DBC, then update graphic, then update trace
+        decoded_batch = []
+        for msg in batch:
+            # Apply DBC decoding
+            signals = self._dbc_manager.decode_message(msg.arbitration_id, msg.data)
+            if signals:
+                msg.signals = signals
+                msg.dbc_message = self._dbc_manager.get_message_by_id(msg.arbitration_id)
+            # Apply filter
+            if not self._filter_manager.apply_filter(msg):
+                continue
+            decoded_batch.append(msg)
+            # Record if active
+            if self._log_manager.is_recording():
+                self._log_manager.write_message(msg)
+        
+        # Batch GUI updates (much faster than per-message)
+        if decoded_batch:
+            self._graphic_view.process_messages(decoded_batch)
+            self._trace_view.add_messages(decoded_batch)
 
     def _on_playback_stopped(self):
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
         self._progress.setVisible(False)
+        if hasattr(self, '_playback_timer') and self._playback_timer:
+            self._playback_timer.stop()
+            self._playback_timer = None
 
     def _on_playback_progress(self, progress: float):
         self._progress.setValue(int(progress * 100))
@@ -442,6 +476,9 @@ class MainWindow(QMainWindow):
         self._progress.setVisible(False)
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
+        if hasattr(self, '_playback_timer') and self._playback_timer:
+            self._playback_timer.stop()
+            self._playback_timer = None
         self._statusbar.showMessage("Playback finished", 3000)
 
     def _on_dbc_loaded(self, name: str):
