@@ -21,6 +21,7 @@ from .dbc_browser import DBCBrowser
 from .connection_dialog import ConnectionDialog
 from .graphic_view import GraphicView
 from .send_panel import SendPanel
+from .test_panel import TestPanel
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +72,16 @@ class MainWindow(QMainWindow):
         send_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, send_dock)
 
-        # Tabify DBC and Send docks on left
-        self.tabifyDockWidget(dbc_dock, send_dock)
-        dbc_dock.raise_()
+        # Test Automation Panel dock
+        self._test_panel = TestPanel(self)
+        test_dock = QDockWidget("Test Automation", self)
+        test_dock.setWidget(self._test_panel)
+        test_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, test_dock)
+        
+        # Tabify Send and Test docks on right
+        self.tabifyDockWidget(send_dock, test_dock)
+        send_dock.raise_()
 
         # Main area - splitter with Trace and Graphic views
         self._main_splitter = QSplitter(Qt.Vertical)
