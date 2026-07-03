@@ -18,9 +18,9 @@ Usage:
     python test_scenarios/ccvs1_speed_test.py
 
 Expected output:
-    ✅ CCVS1_Speed_Mapping: PASS - CAN=36.0, Bridge=10.0
-    ✅ CCVS1_Speed_Mapping: PASS - CAN=72.0, Bridge=20.0
-    ✅ CCVS1_Speed_Mapping: PASS - CAN=0.0, Bridge=0.0
+    [PASS] CCVS1_Speed_Mapping: PASS - CAN=36.0, Bridge=10.0
+    [PASS] CCVS1_Speed_Mapping: PASS - CAN=72.0, Bridge=20.0
+    [PASS] CCVS1_Speed_Mapping: PASS - CAN=0.0, Bridge=0.0
 
     Test complete: 3/3 passed (100.0%)
 """
@@ -56,7 +56,7 @@ def main():
     if not can_ok:
         print("WARNING: CAN setup failed. Test will run in simulation mode.")
     else:
-        print("✓ CAN connected (vcan0)")
+        print("[OK] CAN connected (vcan0)")
     
     # 3. Setup CyberRT bridge (stub mode if Apollo not installed)
     print("\n[2/5] Setting up CyberRT bridge...")
@@ -65,7 +65,7 @@ def main():
         prefer_stub=True  # Use stub for testing without Apollo
     )
     if bridge_ok:
-        print(f"✓ Bridge initialized")
+        print(f"[OK] Bridge initialized")
     
     # 4. Define validation rule
     # CCVS1 (PGN 65265, ID 0x18FEF100) contains VehicleSpeed
@@ -90,7 +90,7 @@ def main():
         timeout_sec=5.0
     )
     orch.add_validation_rule(rule)
-    print(f"✓ Rule: {rule.name}")
+    print(f"[OK] Rule: {rule.name}")
     print(f"  CAN: ID=0x{rule.can_id:08X}, signal={rule.can_signal}")
     print(f"  Bridge: {rule.bridge_channel}/{rule.bridge_field}")
     print(f"  Formula: {rule.formula}")
@@ -163,9 +163,9 @@ def main():
     # Detailed records
     print("\n=== DETAILED RECORDS ===")
     for rec in report.get('records', []):
-        status = "✅ PASS" if rec['result'] == 'PASS' else \
-                 "❌ FAIL" if rec['result'] == 'FAIL' else \
-                 "⏱️ TIMEOUT" if rec['result'] == 'TIMEOUT' else \
+        status = "[PASS] PASS" if rec['result'] == 'PASS' else \
+                 "[FAIL] FAIL" if rec['result'] == 'FAIL' else \
+                 "[TIMEOUT] TIMEOUT" if rec['result'] == 'TIMEOUT' else \
                  "💥 ERROR"
         
         print(f"\n{status} | {rec['rule']}")
@@ -184,17 +184,17 @@ def main():
     # Export
     output_file = "test_report_ccvs1_speed.csv"
     if orch.export_report(output_file, "csv"):
-        print(f"\n✓ Report exported: {output_file}")
+        print(f"\n[OK] Report exported: {output_file}")
     
     # Cleanup
     orch.cleanup()
     
     # Exit code
     if failed > 0 or error > 0:
-        print(f"\n❌ TEST FAILED ({failed + error} failures)")
+        print(f"\n[FAIL] TEST FAILED ({failed + error} failures)")
         return 1
     else:
-        print(f"\n✅ ALL TESTS PASSED")
+        print(f"\n[PASS] ALL TESTS PASSED")
         return 0
 
 

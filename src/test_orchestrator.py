@@ -13,8 +13,18 @@ from src.core.can_core import CANCore
 from src.core.dbc_manager import DBCManager
 from src.core.message import CANMessage, Direction
 from src.bridges.base_bridge import BaseBridge
-from src.bridges.cyberrt_bridge import create_cyber_bridge
-from src.bridges.ros_bridge import create_ros_bridge
+
+try:
+    from src.bridges.cyberrt_bridge import create_cyber_bridge
+except Exception as e:
+    logger.warning(f"CyberRT bridge import failed: {e}")
+    create_cyber_bridge = None
+
+try:
+    from src.bridges.ros_bridge import create_ros_bridge
+except Exception as e:
+    logger.warning(f"ROS bridge import failed: {e}")
+    create_ros_bridge = None
 from src.validator.validation_engine import (
     ValidationEngine, ValidationRule, ValidationResult, ValidationRecord
 )
@@ -138,8 +148,14 @@ class TestOrchestrator:
             True if bridge initialized successfully
         """
         if bridge_type == "cyberrt":
+            if create_cyber_bridge is None:
+                logger.error("CyberRT bridge not available (import failed). Install Apollo or use stub mode.")
+                return False
             self._bridge = create_cyber_bridge(cyber_path, prefer_stub)
         elif bridge_type in ("ros1", "ros2", "ros"):
+            if create_ros_bridge is None:
+                logger.error("ROS bridge not available (import failed). Install ROS or use stub mode.")
+                return False
             self._bridge = create_ros_bridge(bridge_type, "canalyzer_test_node")
         else:
             logger.error(f"Unknown bridge type: {bridge_type}")
