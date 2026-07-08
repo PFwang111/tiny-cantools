@@ -21,6 +21,7 @@ class DBCManager(EventEmitter):
     def __init__(self):
         super().__init__()
         self.databases: Dict[str, Database] = {}  # name -> Database
+        self.database_paths: Dict[str, str] = {}  # name -> original filepath
         self.message_map: Dict[int, Message] = {}  # can_id -> Message
         self.signal_map: Dict[str, CanSignal] = {}    # full_name -> Signal
 
@@ -34,6 +35,7 @@ class DBCManager(EventEmitter):
             name = path.stem
             db = cantools.database.load_file(str(path))
             self.databases[name] = db
+            self.database_paths[name] = str(path.resolve())
 
             # Build message map
             for msg in db.messages:
@@ -63,6 +65,7 @@ class DBCManager(EventEmitter):
             return False
 
         db = self.databases.pop(name)
+        self.database_paths.pop(name, None)
 
         # Remove messages from map
         for msg in db.messages:
@@ -75,6 +78,16 @@ class DBCManager(EventEmitter):
         logger.info(f"Unloaded DBC database: {name}")
         self.emit('database_unloaded', name)
         return True
+
+    def get_database_path(self, name: str) -> Optional[str]:
+        """Get the original file path of a loaded database by name."""
+        return self.database_paths.get(name)
+
+    def get_first_database_path(self) -> Optional[str]:
+        """Get the file path of the first loaded database, or None if none loaded."""
+        for name in self.databases:
+            return self.database_paths.get(name)
+        return None
 
     def get_database(self, name: str) -> Optional[Database]:
         """Get a loaded database by name."""
@@ -171,3 +184,4 @@ class DBCManager(EventEmitter):
         names = list(self.databases.keys())
         for name in names:
             self.unload_database(name)
+        self.database_paths.clear()

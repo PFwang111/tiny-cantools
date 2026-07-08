@@ -22,6 +22,8 @@ from .connection_dialog import ConnectionDialog
 from .graphic_view import GraphicView
 from .send_panel import SendPanel
 from .test_panel import TestPanel
+from .signal_extraction_dialog import SignalExtractionDialog
+from .signal_extractor_panel import SignalExtractorPanel
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +81,16 @@ class MainWindow(QMainWindow):
         test_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, test_dock)
         
-        # Tabify Send and Test docks on right
+        # Signal Extractor Panel dock
+        self._signal_extractor_panel = SignalExtractorPanel(self._dbc_manager, self)
+        extractor_dock = QDockWidget("Signal Extractor", self)
+        extractor_dock.setWidget(self._signal_extractor_panel)
+        extractor_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, extractor_dock)
+        
+        # Tabify Send, Test and Signal Extractor docks on right
         self.tabifyDockWidget(send_dock, test_dock)
+        self.tabifyDockWidget(test_dock, extractor_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace and Graphic views
@@ -157,6 +167,20 @@ class MainWindow(QMainWindow):
         clear_trace_action.setShortcut("Ctrl+L")
         clear_trace_action.triggered.connect(self._trace_view.clear)
         view_menu.addAction(clear_trace_action)
+
+        # Tools menu
+        tools_menu = menubar.addMenu("&Tools")
+
+        extract_signals_action = QAction("Extract &Signals to CSV...", self)
+        extract_signals_action.setShortcut("Ctrl+E")
+        extract_signals_action.triggered.connect(self._on_extract_signals)
+        tools_menu.addAction(extract_signals_action)
+
+        tools_menu.addSeparator()
+
+        focus_extractor_action = QAction("Show Signal Extractor Panel", self)
+        focus_extractor_action.triggered.connect(self._focus_extractor_panel)
+        tools_menu.addAction(focus_extractor_action)
 
         # Help menu
         help_menu = menubar.addMenu("&Help")
@@ -284,6 +308,9 @@ class MainWindow(QMainWindow):
 
         # DBC Browser signals
         self._dbc_browser.signal_dragged.connect(self._on_signal_dragged_to_graphic)
+
+        # Signal Extractor panel
+        self._signal_extractor_panel.extraction_completed.connect(self._on_extraction_completed)
 
     def _on_message_received(self, msg: CANMessage):
         """Handle received CAN message."""
@@ -492,9 +519,11 @@ class MainWindow(QMainWindow):
     def _on_dbc_loaded(self, name: str):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
         self._statusbar.showMessage(f"DBC loaded: {name}", 3000)
+        self._signal_extractor_panel.on_dbc_loaded()
 
     def _on_dbc_unloaded(self, name: str):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
+        self._signal_extractor_panel.on_dbc_unloaded()
 
     def _on_send_from_trace(self, msg: CANMessage):
         """Send a message from trace view context menu."""
@@ -516,6 +545,26 @@ class MainWindow(QMainWindow):
         self._graphic_view.add_signal(full_name)
         self._statusbar.showMessage(f"Added signal to plot: {full_name}", 3000)
 
+    def _on_extract_signals(self):
+        """Open signal extractor panel and raise it."""
+        self._focus_extractor_panel()
+
+    def _focus_extractor_panel(self):
+        """Bring signal extractor dock to front."""
+        for dock in self.findChildren(QDockWidget):
+            if dock.windowTitle() == "Signal Extractor":
+                dock.show()
+                dock.raise_()
+                dock.setFocus()
+                break
+
+    def _on_extraction_completed(self, csv_path: str, messages: int, rows: int):
+        """Handle signal extraction completion."""
+        self._statusbar.showMessage(
+            f"Signal extraction complete: {rows} rows from {messages} messages -> {csv_path}",
+            5000
+        )
+
     def _update_status(self):
         """Periodic status update."""
         if self._can_core.is_connected:
@@ -534,6 +583,7 @@ class MainWindow(QMainWindow):
             "<li>DBC file parsing and signal decoding</li>"
             "<li>ASC log recording and playback</li>"
             "<li>Multi-interface support (SocketCAN, PCAN, Kvaser, etc.)</li>"
+            "<li>DBC signal extraction to CSV</li>"
             "</ul>"
             "<p>Built with Python, PySide6, python-can, and cantools.</p>"
         )

@@ -279,3 +279,30 @@ class DBCBrowser(QWidget):
 
     def get_dbc_manager(self) -> DBCManager:
         return self._dbc_manager
+
+    def get_selected_signals(self) -> List[Tuple[str, str, str]]:
+        """Get all selected signals (db_name, msg_name, sig_name).
+
+        Returns list of tuples for all selected signal items in the tree.
+        """
+        indexes = self._tree.selectionModel().selectedIndexes()
+        if not indexes:
+            return []
+
+        signals = []
+        seen = set()
+        for index in indexes:
+            item = self._model.itemFromIndex(index)
+            if not item:
+                continue
+
+            data = item.data(Qt.UserRole)
+            if data and isinstance(data, str):
+                parts = data.split(':')
+                if len(parts) == 3:
+                    key = tuple(parts)
+                    if key not in seen:
+                        seen.add(key)
+                        signals.append(key)
+
+        return signals
