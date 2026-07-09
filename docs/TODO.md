@@ -1,8 +1,8 @@
 # CANalyzer - TODO 清单
 
 > **最后更新**: 2026-07-15
-> **当前版本**: v0.2.1 (Phase 1 完成 + 性能优化)
-> **Git 提交**: 最新 (BLF + 回放优化)
+> **当前版本**: v0.2.2 (feature/test-automation 已 push)
+> **Git 提交**: 52dd4e0 (feature/test-automation)
 
 ---
 
@@ -13,12 +13,16 @@
 | 核心基类 (EventEmitter + ThreadSafeBus) | ✅ | `core/base.py` |
 | 4 个核心引擎去 Qt 化 | ✅ | CANCore/DBCManager/FilterManager/LogManager |
 | GUI 适配层 (Qt 信号桥接) | ✅ | `gui/adapters.py` |
-| CLI 入口 (record/playback/daemon) | ✅ | `cli.py` + 命令行参数 |
+| CLI 入口 (record/playback/daemon/extract) | ✅ | `cli.py` + 命令行参数 |
 | JSON 配置系统 (AppConfig) | ✅ | `config.py` + 配置验证 |
 | J1939 基础支持 | ✅ | PGN/SA/DA 解析 + TP 会话管理 |
 | 真实数据验证 (DBC + BLF) | ✅ | 205 万帧测试通过 |
 | **BLF 回放支持** | ✅ | `python-can` BLFReader + 回放引擎 |
 | **回放卡顿优化** | ✅ | 缓冲回放引擎 + 批量 GUI 更新 (50ms batch) |
+| **DBC 信号提取到 CSV** | ✅ | `core/signal_extractor.py` + GUI 面板 + CLI `extract` 模式 |
+| **CyberRT/ROS 桥接** | ✅ | `bridges/` 真实 + Stub 双模式 |
+| **信号映射验证引擎** | ✅ | `validator/validation_engine.py` + SafeEvaluator |
+| **测试协调器 + GUI 面板** | ✅ | `test_orchestrator.py` + `gui/test_panel.py` |
 | systemd 服务模板 | ✅ | `systemd/canrecorder.service` |
 
 ---
@@ -160,6 +164,8 @@
 |--------|------|------|---------|
 | P1 | ~~BLF 回放未实现~~ | ✅ 已修复 - LogManager 支持 ASC + BLF 录制和回放 | 完成 |
 | P1 | ~~回放卡顿/CPU飙升~~ | ✅ 已修复 - 缓冲回放引擎 + 批量更新 (50ms batch) | 完成 |
+| P1 | ~~DBC 信号提取~~ | ✅ 已修复 -  CLI + GUI 面板 +  | 完成 |
+| P1 | ~~CyberRT/ROS 桥接~~ | ✅ 已修复 -  + 验证引擎 + 测试协调器 | 完成 |
 | P1 | 大文件加载 | 23MB BLF 全量加载内存压力大 | Phase 2 (流式加载) |
 | P2 | 未解码报文 31.7% | DBC 覆盖不完整，部分 PGN 无定义 | 补充 DBC 或标记为 Unknown |
 | P2 | 信号单位为空 | 部分 DBC 信号未定义 unit 字段 | 不影响功能，UI 显示优化 |
