@@ -753,6 +753,11 @@ class GraphicView(QWidget):
             if isinstance(axis, _TimeAxis):
                 axis.configure(mode, self._epoch_base)
 
+    def set_time_range(self, start: float, end: float):
+        """Frame an explicit time range (disables follow)."""
+        self._follow_btn.setChecked(False)
+        self._set_x_range(start, end)
+
     def _on_window_changed(self, value: int):
         self._time_window = float(value)
 

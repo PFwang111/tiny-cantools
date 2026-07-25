@@ -25,6 +25,7 @@ from .send_panel import SendPanel
 from .test_panel import TestPanel
 from .signal_extraction_dialog import SignalExtractionDialog
 from .signal_extractor_panel import SignalExtractorPanel
+from .widgets.timeline_widget import TimelineWidget
 
 logger = logging.getLogger(__name__)
 
@@ -109,14 +110,19 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(test_dock, extractor_dock)
         send_dock.raise_()
 
-        # Main area - splitter with Trace and Graphic views
+        # Main area - splitter with Trace, Timeline and Graphic views
         self._main_splitter = QSplitter(Qt.Vertical)
         self._main_splitter.addWidget(self._trace_view)
-        
+
+        self._timeline = TimelineWidget(self)
+        self._timeline.setVisible(False)
+        self._main_splitter.addWidget(self._timeline)
+
         self._graphic_view = GraphicView(self)
         self._main_splitter.addWidget(self._graphic_view)
         self._main_splitter.setStretchFactor(0, 2)
-        self._main_splitter.setStretchFactor(1, 1)
+        self._main_splitter.setStretchFactor(1, 0)
+        self._main_splitter.setStretchFactor(2, 1)
         
         layout.addWidget(self._main_splitter)
 
@@ -361,6 +367,9 @@ class MainWindow(QMainWindow):
         # Graphic View drag & drop
         self._graphic_view.signals_dropped.connect(self._on_signals_dropped)
 
+        # Timeline range selection
+        self._timeline.range_changed.connect(self._on_timeline_range)
+
         # Signal Extractor panel
         self._signal_extractor_panel.extraction_completed.connect(self._on_extraction_completed)
 
@@ -539,10 +548,21 @@ class MainWindow(QMainWindow):
         # Playback timestamps are 0-based relative; re-base the plot so old
         # live data doesn't mix with the playback time domain.
         self._graphic_view.clear_data()
+        # Populate the timeline with the loaded log
+        log_messages = getattr(self._log_manager._core, "_messages", [])
+        if log_messages:
+            self._timeline.set_messages(log_messages)
+            self._timeline.setVisible(True)
         # Start playback polling timer (50ms batch)
         self._playback_timer = QTimer(self)
         self._playback_timer.timeout.connect(self._on_playback_batch)
         self._playback_timer.start(50)
+
+    def _on_timeline_range(self, start: float, end: float):
+        """Seek playback and frame the plot from the timeline selection."""
+        if self._log_manager.is_playing():
+            self._log_manager.seek_playback(start)
+        self._graphic_view.set_time_range(start, end)
 
     def _on_playback_batch(self):
         """Poll playback queue and process messages in batches."""
