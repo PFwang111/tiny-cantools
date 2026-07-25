@@ -84,6 +84,75 @@ class PlaybackOptionsDialog(QDialog):
         super().accept()
 
 
+class ChannelMappingDialog(QDialog):
+    """Log-channel -> display-channel mapping editor (PLY-005)."""
+
+    def __init__(self, mapping: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Channel Mapping (playback)")
+        from PySide6.QtWidgets import (
+            QVBoxLayout, QHBoxLayout, QTableWidget, QSpinBox, QTableWidgetItem,
+            QDialogButtonBox, QLabel
+        )
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            "Map log file channels to display channels (0-based, applied on playback):"
+        ))
+
+        self._table = QTableWidget()
+        self._table.setColumnCount(2)
+        self._table.setHorizontalHeaderLabels(["Log CH", "Display CH"])
+        layout.addWidget(self._table)
+
+        for log_ch, disp_ch in sorted(mapping.items()):
+            self._append_row(log_ch, disp_ch)
+
+        btns = QHBoxLayout()
+        from PySide6.QtWidgets import QPushButton as _PB
+        add_btn = _PB("Add mapping")
+        add_btn.clicked.connect(lambda: self._append_row(0, 0))
+        btns.addWidget(add_btn)
+        remove_btn = _PB("Remove selected")
+        remove_btn.clicked.connect(self._remove_selected)
+        btns.addWidget(remove_btn)
+        btns.addStretch()
+        layout.addLayout(btns)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(320, 300)
+
+    def _append_row(self, log_ch: int, disp_ch: int):
+        from PySide6.QtWidgets import QSpinBox
+        row = self._table.rowCount()
+        self._table.insertRow(row)
+        log_spin = QSpinBox()
+        log_spin.setRange(0, 63)
+        log_spin.setValue(log_ch)
+        disp_spin = QSpinBox()
+        disp_spin.setRange(0, 63)
+        disp_spin.setValue(disp_ch)
+        self._table.setCellWidget(row, 0, log_spin)
+        self._table.setCellWidget(row, 1, disp_spin)
+
+    def _remove_selected(self):
+        for index in sorted(
+            {i.row() for i in self._table.selectedIndexes()}, reverse=True
+        ):
+            self._table.removeRow(index)
+
+    def mapping(self) -> dict:
+        result = {}
+        for row in range(self._table.rowCount()):
+            log_spin = self._table.cellWidget(row, 0)
+            disp_spin = self._table.cellWidget(row, 1)
+            if log_spin and disp_spin:
+                result[log_spin.value()] = disp_spin.value()
+        return result
+
+
 class MainWindow(QMainWindow):
     """Main window of CANalyzer application."""
 
@@ -308,6 +377,12 @@ class MainWindow(QMainWindow):
 
         # Tools menu
         tools_menu = menubar.addMenu("&Tools")
+
+        channel_map_action = QAction("&Channel Mapping...", self)
+        channel_map_action.triggered.connect(self._on_channel_mapping)
+        tools_menu.addAction(channel_map_action)
+
+        tools_menu.addSeparator()
 
         extract_signals_action = QAction("Extract &Signals to CSV...", self)
         extract_signals_action.setShortcut("Ctrl+E")
@@ -863,6 +938,34 @@ class MainWindow(QMainWindow):
             f"ALARM: {signal_name} = {value:.3f} (threshold violated)", 5000
         )
 
+    def _on_channel_mapping(self):
+        """Edit playback channel mapping (PLY-005)."""
+        dialog = ChannelMappingDialog(self._log_manager.get_channel_map(), self)
+        if dialog.exec() == QDialog.Accepted:
+            mapping = dialog.mapping()
+            self._log_manager.set_channel_map(mapping)
+            QSettings("CANalyzer", "CANalyzer").setValue(
+                "playback/channelMap",
+                ";".join(f"{k}:{v}" for k, v in sorted(mapping.items())),
+            )
+            self._statusbar.showMessage(
+                f"Channel mapping updated ({len(mapping)} entries)", 3000
+            )
+
+    def _load_channel_mapping(self):
+        """Restore persisted channel mapping at startup."""
+        raw = QSettings("CANalyzer", "CANalyzer").value("playback/channelMap", "")
+        mapping = {}
+        for part in str(raw).split(";"):
+            if ":" in part:
+                k, v = part.split(":", 1)
+                try:
+                    mapping[int(k)] = int(v)
+                except ValueError:
+                    pass
+        if mapping:
+            self._log_manager.set_channel_map(mapping)
+
     def _on_extract_signals(self):
         """Open signal extractor panel and raise it."""
         self._focus_extractor_panel()
@@ -931,6 +1034,7 @@ class MainWindow(QMainWindow):
             "dbc_files": list(self._dbc_manager.database_paths.values()),
             "graphic": self._graphic_view.get_config(),
             "watch": self._watch_panel.get_config(),
+            "channel_map": self._log_manager.get_channel_map(),
             "geometry": bytes(self.saveGeometry().toBase64()).decode("ascii"),
             "window_state": bytes(self.saveState().toBase64()).decode("ascii"),
         }
@@ -998,6 +1102,16 @@ class MainWindow(QMainWindow):
 
         # Watch panel
         self._watch_panel.apply_config(project.get("watch", []))
+
+        # Channel mapping (PLY-005): keys may be strings in JSON
+        channel_map = project.get("channel_map")
+        if channel_map:
+            try:
+                self._log_manager.set_channel_map(
+                    {int(k): int(v) for k, v in channel_map.items()}
+                )
+            except (ValueError, AttributeError):
+                pass
 
         # Window layout
         from PySide6.QtCore import QByteArray
@@ -1072,6 +1186,8 @@ class MainWindow(QMainWindow):
                 cfg = {}
             self._graphic_view.apply_view_config(cfg)
             self._pending_plot_signals = cfg.get("signals", [])
+
+        self._load_channel_mapping()
 
     def _save_settings(self):
         """Save application settings."""

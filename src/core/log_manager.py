@@ -230,6 +230,15 @@ class LogManager(EventEmitter):
         self._playback_engine: Optional[PlaybackEngine] = None
         self._messages: List[CANMessage] = []
         self._lock = threading.Lock()
+        # PLY-005: log channel -> display channel remapping (0-based)
+        self._channel_map: dict = {}
+
+    def set_channel_map(self, mapping: dict):
+        """Set log-channel -> display-channel mapping for playback."""
+        self._channel_map = dict(mapping or {})
+
+    def get_channel_map(self) -> dict:
+        return dict(self._channel_map)
 
     def start_recording(self, filepath: str, format: str = 'asc') -> bool:
         """Start recording to file."""
@@ -308,6 +317,15 @@ class LogManager(EventEmitter):
             for msg in self._messages:
                 msg.absolute_timestamp = msg.timestamp
                 msg.timestamp = msg.timestamp - base_time
+
+        # PLY-005: apply channel remapping
+        if self._channel_map:
+            remapped = 0
+            for msg in self._messages:
+                if msg.channel in self._channel_map:
+                    msg.channel = self._channel_map[msg.channel]
+                    remapped += 1
+            logger.info(f"Channel map applied to {remapped} messages: {self._channel_map}")
 
         self._playback_engine = PlaybackEngine(
             self._messages, speed, loop,
