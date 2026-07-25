@@ -51,6 +51,7 @@ class DBCBrowser(QWidget):
     message_selected = Signal(str, str)      # db_name, msg_name
     signal_dragged = Signal(str, str, str)   # db_name, msg_name, signal_name
     signals_plot_requested = Signal(list)    # list of (db_name, msg_name, sig_name)
+    signals_watch_requested = Signal(list)   # list of (db_name, msg_name, sig_name)
 
     def __init__(self, dbc_manager: DBCManager, parent=None):
         super().__init__(parent)
@@ -270,18 +271,27 @@ class DBCBrowser(QWidget):
 
         if len(parts) == 3:  # Signal
             plot_action = menu.addAction("Plot signal")
+            watch_action = menu.addAction("Watch signal")
             selected = self.get_selected_signals()
             plot_multi_action = None
+            watch_multi_action = None
             if len(selected) > 1:
                 plot_multi_action = menu.addAction(
                     f"Plot {len(selected)} selected signals"
+                )
+                watch_multi_action = menu.addAction(
+                    f"Watch {len(selected)} selected signals"
                 )
             send_action = menu.addAction("Send signal")
             action = menu.exec(self._tree.viewport().mapToGlobal(pos))
             if action == plot_action:
                 self.signal_dragged.emit(parts[0], parts[1], parts[2])
+            elif action == watch_action:
+                self.signals_watch_requested.emit([tuple(parts)])
             elif plot_multi_action is not None and action == plot_multi_action:
                 self.signals_plot_requested.emit(selected)
+            elif watch_multi_action is not None and action == watch_multi_action:
+                self.signals_watch_requested.emit(selected)
             elif action == send_action:
                 self._send_signal(parts[0], parts[1], parts[2])
         elif len(parts) == 2:  # Message

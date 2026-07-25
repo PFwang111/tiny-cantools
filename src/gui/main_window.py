@@ -26,6 +26,7 @@ from .test_panel import TestPanel
 from .signal_extraction_dialog import SignalExtractionDialog
 from .signal_extractor_panel import SignalExtractorPanel
 from .widgets.timeline_widget import TimelineWidget
+from .watch_panel import WatchPanel
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +106,18 @@ class MainWindow(QMainWindow):
         extractor_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, extractor_dock)
         
-        # Tabify Send, Test and Signal Extractor docks on right
+        # Signal Watch Panel dock
+        self._watch_panel = WatchPanel(self)
+        watch_dock = QDockWidget("Signal Watch", self)
+        watch_dock.setObjectName("signalWatchDock")
+        watch_dock.setWidget(self._watch_panel)
+        watch_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, watch_dock)
+
+        # Tabify Send, Test, Signal Extractor and Watch docks on right
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
+        self.tabifyDockWidget(extractor_dock, watch_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -363,9 +373,13 @@ class MainWindow(QMainWindow):
         # DBC Browser signals
         self._dbc_browser.signal_dragged.connect(self._on_signal_dragged_to_graphic)
         self._dbc_browser.signals_plot_requested.connect(self._on_signals_plot_requested)
+        self._dbc_browser.signals_watch_requested.connect(self._on_signals_watch_requested)
 
         # Graphic View drag & drop
         self._graphic_view.signals_dropped.connect(self._on_signals_dropped)
+
+        # Watch Panel alarms
+        self._watch_panel.alarm_raised.connect(self._on_watch_alarm)
 
         # Timeline range selection
         self._timeline.range_changed.connect(self._on_timeline_range)
@@ -413,6 +427,7 @@ class MainWindow(QMainWindow):
         self._live_queue = []
         self._graphic_view.process_messages(batch)
         self._trace_view.add_messages(batch)
+        self._watch_panel.process_messages(batch)
 
     def _on_message_sent(self, msg: CANMessage):
         """Handle sent CAN message."""
@@ -583,6 +598,7 @@ class MainWindow(QMainWindow):
         if decoded_batch:
             self._graphic_view.process_messages(decoded_batch, source="playback")
             self._trace_view.add_messages(decoded_batch)
+            self._watch_panel.process_messages(decoded_batch)
 
     def _on_playback_stopped(self):
         self._play_btn.setEnabled(True)
@@ -684,6 +700,26 @@ class MainWindow(QMainWindow):
         ]
         added = self._graphic_view.add_signals_batch(kwargs_list)
         self._statusbar.showMessage(f"Added {added} signal(s) to plot", 3000)
+
+    def _on_signals_watch_requested(self, signals: list):
+        """Add signals to the watch panel from the DBC browser."""
+        added = 0
+        for _, msg_name, sig_name in signals:
+            full_name = f"{msg_name}.{sig_name}"
+            kwargs = self._signal_plot_kwargs(msg_name, sig_name)
+            if self._watch_panel.add_signal(
+                full_name,
+                unit=kwargs.get("unit", ""),
+                low=kwargs.get("y_min"),
+                high=kwargs.get("y_max"),
+            ):
+                added += 1
+        self._statusbar.showMessage(f"Watching {added} signal(s)", 3000)
+
+    def _on_watch_alarm(self, signal_name: str, value: float):
+        self._statusbar.showMessage(
+            f"ALARM: {signal_name} = {value:.3f} (threshold violated)", 5000
+        )
 
     def _on_extract_signals(self):
         """Open signal extractor panel and raise it."""
