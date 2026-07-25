@@ -70,6 +70,7 @@ class MainWindow(QMainWindow):
 
         # DBC Browser dock
         dbc_dock = QDockWidget("DBC Databases", self)
+        dbc_dock.setObjectName("dbcDatabasesDock")
         dbc_dock.setWidget(self._dbc_browser)
         dbc_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.LeftDockWidgetArea, dbc_dock)
@@ -77,6 +78,7 @@ class MainWindow(QMainWindow):
         # Send Panel dock
         self._send_panel = SendPanel(self._dbc_manager, self)
         send_dock = QDockWidget("Send Panel", self)
+        send_dock.setObjectName("sendPanelDock")
         send_dock.setWidget(self._send_panel)
         send_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, send_dock)
@@ -84,13 +86,15 @@ class MainWindow(QMainWindow):
         # Test Automation Panel dock
         self._test_panel = TestPanel(self)
         test_dock = QDockWidget("Test Automation", self)
+        test_dock.setObjectName("testAutomationDock")
         test_dock.setWidget(self._test_panel)
         test_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, test_dock)
-        
+
         # Signal Extractor Panel dock
         self._signal_extractor_panel = SignalExtractorPanel(self._dbc_manager, self)
         extractor_dock = QDockWidget("Signal Extractor", self)
+        extractor_dock.setObjectName("signalExtractorDock")
         extractor_dock.setWidget(self._signal_extractor_panel)
         extractor_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, extractor_dock)
@@ -209,6 +213,7 @@ class MainWindow(QMainWindow):
     def _setup_toolbar(self):
         """Setup tool bar."""
         toolbar = QToolBar("Main Toolbar")
+        toolbar.setObjectName("mainToolBar")
         self.addToolBar(toolbar)
 
         self._connect_btn = QPushButton("🔌 Connect")
@@ -544,6 +549,7 @@ class MainWindow(QMainWindow):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
         self._statusbar.showMessage(f"DBC loaded: {name}", 3000)
         self._signal_extractor_panel.on_dbc_loaded()
+        self._restore_plot_signals()
 
     def _on_dbc_unloaded(self, name: str):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
@@ -664,11 +670,55 @@ class MainWindow(QMainWindow):
         if state:
             self.restoreState(state)
 
+        # Plot configuration: view settings apply immediately; signals are
+        # restored lazily once a DBC providing them is loaded.
+        import json
+        self._pending_plot_signals = []
+        raw = settings.value("graphic/config", "")
+        if raw:
+            try:
+                cfg = json.loads(raw)
+            except (TypeError, ValueError):
+                cfg = {}
+            self._graphic_view.apply_view_config(cfg)
+            self._pending_plot_signals = cfg.get("signals", [])
+
     def _save_settings(self):
         """Save application settings."""
+        import json
         settings = QSettings("CANalyzer", "CANalyzer")
         settings.setValue("geometry", self.saveGeometry())
         settings.setValue("windowState", self.saveState())
+        settings.setValue("graphic/config", json.dumps(self._graphic_view.get_config()))
+
+    def _restore_plot_signals(self):
+        """Restore persisted plot signals whose DBC is now loaded."""
+        if not getattr(self, "_pending_plot_signals", None):
+            return
+        from PySide6.QtGui import QColor
+        remaining = []
+        restored = 0
+        for entry in self._pending_plot_signals:
+            name = entry.get("name", "")
+            if "." not in name:
+                continue
+            if name in self._graphic_view.get_plotted_signals():
+                continue
+            if self._dbc_manager.get_signal(name) is None:
+                remaining.append(entry)  # DBC not loaded yet — keep waiting
+                continue
+            msg_name, sig_name = name.rsplit(".", 1)
+            kwargs = self._signal_plot_kwargs(msg_name, sig_name)
+            if entry.get("color"):
+                kwargs["color"] = QColor(entry["color"])
+            if self._graphic_view.add_signal(**kwargs):
+                if not entry.get("visible", True):
+                    self._graphic_view.set_signal_visible(name, False)
+                    self._graphic_view._sidebar.set_checked(name, False)
+                restored += 1
+        self._pending_plot_signals = remaining
+        if restored:
+            self._statusbar.showMessage(f"Restored {restored} plotted signal(s)", 3000)
 
     def closeEvent(self, event):
         """Handle window close event."""

@@ -211,6 +211,16 @@ class GraphicView(QWidget):
         self._lanes_btn.toggled.connect(self._on_lanes_toggle)
         toolbar.addWidget(self._lanes_btn)
 
+        self._export_png_btn = QPushButton("📷 PNG")
+        self._export_png_btn.setToolTip("Export plot as PNG image")
+        self._export_png_btn.clicked.connect(self.export_image)
+        toolbar.addWidget(self._export_png_btn)
+
+        self._export_csv_btn = QPushButton("📄 CSV")
+        self._export_csv_btn.setToolTip("Export plotted data as CSV")
+        self._export_csv_btn.clicked.connect(self.export_csv)
+        toolbar.addWidget(self._export_csv_btn)
+
         toolbar.addWidget(QLabel("Time base:"))
         self._timebase_combo = QComboBox()
         self._timebase_combo.addItems(["Relative", "Absolute"])
@@ -696,6 +706,81 @@ class GraphicView(QWidget):
         self._signal_count_label.setText(f"Signals: {len(self._plots)}")
 
     # --------------------------------------------------------------- misc
+
+    def export_image(self):
+        """Export the active plot (overlay or lanes) as a PNG image."""
+        from pyqtgraph.exporters import ImageExporter
+        from PySide6.QtWidgets import QFileDialog
+
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Export Plot Image", "plot.png", "PNG Images (*.png)"
+        )
+        if not filepath:
+            return
+        target = self._lanes.ci if self._lanes_active else self._plot_widget.getPlotItem()
+        exporter = ImageExporter(target)
+        exporter.parameters()["width"] = 1600
+        exporter.export(filepath)
+        logger.info(f"Plot image exported: {filepath}")
+
+    def export_csv(self):
+        """Export plotted signal data as CSV (union of timestamps)."""
+        import csv
+        from PySide6.QtWidgets import QFileDialog
+
+        signals = [(n, p) for n, p in self._plots.items() if p.timestamps]
+        if not signals:
+            return
+
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Export Plot Data", "signals.csv", "CSV Files (*.csv)"
+        )
+        if not filepath:
+            return
+
+        all_t = np.unique(np.concatenate([np.asarray(p.timestamps) for _, p in signals]))
+        series = [dict(zip(p.timestamps, p.values)) for _, p in signals]
+
+        with open(filepath, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["timestamp"] + [n for n, _ in signals])
+            for t in all_t:
+                writer.writerow(
+                    [f"{t:.6f}"] + [s.get(t, "") for s in series]
+                )
+        logger.info(f"Plot data exported: {filepath} ({len(all_t)} rows)")
+
+    def get_config(self) -> dict:
+        """Snapshot plot configuration for persistence."""
+        return {
+            "window": self._time_window,
+            "follow": self._follow_mode,
+            "lanes": self._lanes_btn.isChecked(),
+            "time_base": self._timebase_combo.currentText(),
+            "signals": [
+                {
+                    "name": p.name,
+                    "unit": p.unit,
+                    "color": p.color.name() if p.color else None,
+                    "visible": p.visible,
+                }
+                for p in self._plots.values()
+            ],
+        }
+
+    def apply_view_config(self, cfg: dict):
+        """Restore view-level settings (window/follow/lanes/time base)."""
+        if not cfg:
+            return
+        try:
+            self._window_spin.setValue(int(cfg.get("window", 10)))
+        except (TypeError, ValueError):
+            pass
+        self._follow_btn.setChecked(bool(cfg.get("follow", True)))
+        time_base = cfg.get("time_base")
+        if time_base in ("Relative", "Absolute"):
+            self._timebase_combo.setCurrentText(time_base)
+        self._lanes_btn.setChecked(bool(cfg.get("lanes", False)))
 
     def get_plotted_signals(self) -> List[str]:
         return list(self._plots.keys())

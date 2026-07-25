@@ -99,6 +99,14 @@ class PlotSidebar(QWidget):
         if item is not None:
             item.setBackground(COL_COLOR, QBrush(color))
 
+    def set_checked(self, name: str, checked: bool):
+        """Update the visibility checkbox without emitting signals."""
+        item = self._items.get(name)
+        if item is not None:
+            self._tree.blockSignals(True)
+            item.setCheckState(COL_NAME, Qt.Checked if checked else Qt.Unchecked)
+            self._tree.blockSignals(False)
+
     def set_unresolved(self, name: str, unresolved: bool = True):
         """Grey out a signal whose DBC is not loaded."""
         item = self._items.get(name)
