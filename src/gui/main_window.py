@@ -27,6 +27,7 @@ from .signal_extraction_dialog import SignalExtractionDialog
 from .signal_extractor_panel import SignalExtractorPanel
 from .widgets.timeline_widget import TimelineWidget
 from .watch_panel import WatchPanel
+from .stats_panel import StatsPanel
 
 logger = logging.getLogger(__name__)
 
@@ -114,10 +115,19 @@ class MainWindow(QMainWindow):
         watch_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, watch_dock)
 
-        # Tabify Send, Test, Signal Extractor and Watch docks on right
+        # Bus Statistics dock
+        self._stats_panel = StatsPanel(self)
+        stats_dock = QDockWidget("Bus Statistics", self)
+        stats_dock.setObjectName("busStatisticsDock")
+        stats_dock.setWidget(self._stats_panel)
+        stats_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, stats_dock)
+
+        # Tabify Send, Test, Signal Extractor, Watch and Stats docks on right
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
         self.tabifyDockWidget(extractor_dock, watch_dock)
+        self.tabifyDockWidget(watch_dock, stats_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -399,6 +409,9 @@ class MainWindow(QMainWindow):
         if signals:
             msg.signals = signals
             msg.dbc_message = self._dbc_manager.get_message_by_id(msg.arbitration_id)
+
+        # Bus statistics count all decoded traffic (pre-filter)
+        self._stats_panel.process_message(msg)
 
         # Apply filter
         if not self._filter_manager.apply_filter(msg):
