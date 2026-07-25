@@ -1,51 +1,150 @@
-"""Graphic View for CANalyzer - real-time signal plotting using PyQtGraph."""
+"""Graphic View for CANalyzer - real-time signal plotting using PyQtGraph.
 
+CANoe-style features:
+- Signal management sidebar (visibility / colors / min-max-current readout)
+- Deterministic color palette
+- Crosshair with per-signal value readout
+- Step rendering for discrete (bool/enum) signals
+- Relative / absolute time base, fit-all, rectangle zoom
+- Drag & drop of signals from the DBC browser
+"""
+
+import json
 import logging
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 from collections import deque
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QEvent, QObject
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QComboBox, QSpinBox, QTreeWidget, QTreeWidgetItem,
-    QSplitter, QMessageBox, QLineEdit, QMenu
+    QLabel, QComboBox, QSpinBox, QSplitter, QStackedWidget, QScrollArea
 )
 
-from ..core.message import CANMessage, SignalValue
+from ..core.message import CANMessage
+from .dbc_browser import SIGNALS_MIME_TYPE
+from .widgets.plot_sidebar import PlotSidebar
+from .widgets.crosshair import Crosshair
+from .widgets.lane_plot import LanePlotWidget
 
 logger = logging.getLogger(__name__)
 
-# PyQtGraph configuration
-pg.setConfigOptions(antialias=True, useOpenGL=False)
+# Deterministic 12-color palette (stable across runs, unlike hash()).
+_PALETTE: List[QColor] = [pg.intColor(i, hues=12) for i in range(12)]
+
+_EPOCH_THRESHOLD = 1e6  # timestamps above this are treated as wall-clock epoch
+
+
+class _TimeAxis(pg.AxisItem):
+    """Bottom axis supporting relative-seconds and absolute wall-clock modes.
+
+    Plot data is always stored in seconds relative to the view's time base;
+    in absolute mode tick labels are rendered as wall clock via epoch_base.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.mode = "relative"
+        self.epoch_base: Optional[float] = None
+
+    def configure(self, mode: str, epoch_base: Optional[float]):
+        self.mode = mode
+        self.epoch_base = epoch_base
+        self.picture = None  # drop cached tick rendering
+        self.update()
+
+    def tickStrings(self, values, scale, spacing):
+        if self.mode == "absolute" and self.epoch_base:
+            strings = []
+            for v in values:
+                try:
+                    dt = datetime.fromtimestamp(self.epoch_base + v)
+                    strings.append(dt.strftime("%H:%M:%S"))
+                except (OverflowError, OSError, ValueError):
+                    strings.append("")
+            return strings
+        return super().tickStrings(values, scale, spacing)
 
 
 class SignalPlotItem:
     """Represents a plotted signal with its data and plot item."""
 
-    def __init__(self, name: str, unit: str = "", color=None, max_points: int = 10000):
+    def __init__(self, name: str, unit: str = "", color: Optional[QColor] = None,
+                 is_discrete: bool = False, y_min: Optional[float] = None,
+                 y_max: Optional[float] = None, enum_labels: Optional[dict] = None,
+                 max_points: int = 10000):
         self.name = name
         self.unit = unit
         self.max_points = max_points
         self.timestamps = deque(maxlen=max_points)
         self.values = deque(maxlen=max_points)
-        self.color = color or pg.intColor(hash(name) % 100, 100)
-        self.plot_data_item = None
+        self.color = color or _PALETTE[0]
+        self.is_discrete = is_discrete
+        self.y_min = y_min
+        self.y_max = y_max
+        self.enum_labels = enum_labels
+        self.plot_data_item = None   # curve in overlay mode
+        self.lane_curve = None       # curve in lanes mode
         self.visible = True
+        # Running stats (cheap scalar updates on add_point)
+        self.current: Optional[float] = None
+        self.run_min: Optional[float] = None
+        self.run_max: Optional[float] = None
 
     def add_point(self, timestamp: float, value: float):
         self.timestamps.append(timestamp)
         self.values.append(value)
+        self.current = value
+        if self.run_min is None or value < self.run_min:
+            self.run_min = value
+        if self.run_max is None or value > self.run_max:
+            self.run_max = value
 
     def clear(self):
         self.timestamps.clear()
         self.values.clear()
+        self.current = None
+        self.run_min = None
+        self.run_max = None
 
     def get_data(self) -> Tuple[np.ndarray, np.ndarray]:
         if not self.timestamps:
             return np.array([]), np.array([])
         return np.array(self.timestamps), np.array(self.values)
+
+    def value_at(self, timestamp: float) -> Optional[float]:
+        """Value at (nearest sample before) the given timestamp."""
+        if not self.timestamps:
+            return None
+        t = np.asarray(self.timestamps)
+        idx = int(np.searchsorted(t, timestamp, side="right")) - 1
+        if idx < 0:
+            return None
+        return self.values[idx]
+
+
+class _PlotDragFilter(QObject):
+    """Forwards DBC-signal drag&drop events from the plot widget to the view."""
+
+    def __init__(self, view: "GraphicView"):
+        super().__init__(view)
+        self._view = view
+
+    def eventFilter(self, obj, event):
+        event_type = event.type()
+        if event_type in (QEvent.DragEnter, QEvent.DragMove):
+            if event.mimeData().hasFormat(SIGNALS_MIME_TYPE):
+                event.acceptProposedAction()
+                return True
+        elif event_type == QEvent.Drop:
+            if event.mimeData().hasFormat(SIGNALS_MIME_TYPE):
+                self._view.handle_mime_drop(event.mimeData())
+                event.acceptProposedAction()
+                return True
+        return False
 
 
 class GraphicView(QWidget):
@@ -53,14 +152,24 @@ class GraphicView(QWidget):
 
     signal_added = Signal(str)     # signal full name added
     signal_removed = Signal(str)   # signal full name removed
+    signals_dropped = Signal(list)  # list of {"db", "msg", "signal"} dicts
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._plots: Dict[str, SignalPlotItem] = {}
+        self._color_pool: List[int] = list(range(len(_PALETTE)))
         self._paused = False
         self._follow_mode = True
         self._time_window = 10.0  # seconds to display
+        self._setting_range = False  # guard for follow auto-disable
+        self._t0: Optional[float] = None        # plot-relative time base
+        self._epoch_base: Optional[float] = None  # wall-clock base for absolute mode
+        self._last_timestamp: Optional[float] = None
+        self._stats_tick = False
+        self._last_readout = 0.0
         self._setup_ui()
+
+    # ------------------------------------------------------------------ UI
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -77,7 +186,7 @@ class GraphicView(QWidget):
         toolbar.addWidget(self._pause_btn)
 
         self._clear_btn = QPushButton("🗑 Clear")
-        self._clear_btn.clicked.connect(self._clear_all)
+        self._clear_btn.clicked.connect(self.clear_data)
         toolbar.addWidget(self._clear_btn)
 
         self._follow_btn = QPushButton("📍 Follow")
@@ -85,6 +194,29 @@ class GraphicView(QWidget):
         self._follow_btn.setChecked(True)
         self._follow_btn.toggled.connect(self._on_follow_toggle)
         toolbar.addWidget(self._follow_btn)
+
+        self._zoom_btn = QPushButton("🔍 Zoom")
+        self._zoom_btn.setCheckable(True)
+        self._zoom_btn.setToolTip("Drag a rectangle to zoom (uncheck to pan)")
+        self._zoom_btn.toggled.connect(self._on_zoom_toggle)
+        toolbar.addWidget(self._zoom_btn)
+
+        self._fit_btn = QPushButton("⤢ Fit All")
+        self._fit_btn.clicked.connect(self._on_fit_all)
+        toolbar.addWidget(self._fit_btn)
+
+        self._lanes_btn = QPushButton("▦ Lanes")
+        self._lanes_btn.setCheckable(True)
+        self._lanes_btn.setToolTip("Stacked per-signal lanes (CANoe style)")
+        self._lanes_btn.toggled.connect(self._on_lanes_toggle)
+        toolbar.addWidget(self._lanes_btn)
+
+        toolbar.addWidget(QLabel("Time base:"))
+        self._timebase_combo = QComboBox()
+        self._timebase_combo.addItems(["Relative", "Absolute"])
+        self._timebase_combo.setMinimumWidth(95)
+        self._timebase_combo.currentTextChanged.connect(self._on_timebase_changed)
+        toolbar.addWidget(self._timebase_combo)
 
         toolbar.addWidget(QLabel("Window:"))
         self._window_spin = QSpinBox()
@@ -101,41 +233,166 @@ class GraphicView(QWidget):
 
         layout.addLayout(toolbar)
 
-        # Plot widget
-        self._plot_widget = pg.PlotWidget()
-        self._plot_widget.setLabel('left', 'Value')
-        self._plot_widget.setLabel('bottom', 'Time', 's')
+        # Crosshair readout row
+        self._readout_label = QLabel("")
+        self._readout_label.setMinimumHeight(18)
+        self._readout_label.setStyleSheet("color: #9aa0a6; font-family: monospace;")
+        layout.addWidget(self._readout_label)
+
+        # Splitter: signal sidebar | plot
+        splitter = QSplitter(Qt.Horizontal)
+
+        self._sidebar = PlotSidebar()
+        self._sidebar.remove_requested.connect(self.remove_signal)
+        self._sidebar.clear_requested.connect(self.clear_signal)
+        self._sidebar.visibility_changed.connect(self.set_signal_visible)
+        self._sidebar.color_changed.connect(self._on_sidebar_color_changed)
+        splitter.addWidget(self._sidebar)
+
+        self._time_axis = _TimeAxis(orientation="bottom")
+        self._plot_widget = pg.PlotWidget(axisItems={"bottom": self._time_axis})
+        self._plot_widget.setLabel("left", "Value")
+        self._plot_widget.setLabel("bottom", "Time", "s")
         self._plot_widget.showGrid(x=True, y=True, alpha=0.3)
         self._plot_widget.setMenuEnabled(False)
         self._plot_widget.setMouseEnabled(x=True, y=True)
-        self._plot_widget.enableAutoRange(axis='x', enable=False)
-        self._plot_widget.enableAutoRange(axis='y', enable=True)
+        self._plot_widget.enableAutoRange(axis="x", enable=False)
+        self._plot_widget.enableAutoRange(axis="y", enable=True)
         self._plot_widget.setLimits(xMin=0)
+        self._plot_widget.getAxis("left").enableAutoSIPrefix(False)
+        self._plot_widget.getViewBox().sigRangeChanged.connect(self._on_range_changed)
 
-        layout.addWidget(self._plot_widget)
+        # Lanes mode: stacked per-signal plots in a scroll area
+        self._lanes = LanePlotWidget(
+            time_axis_factory=lambda: _TimeAxis(orientation="bottom")
+        )
+        self._lanes_container = QScrollArea()
+        self._lanes_container.setWidgetResizable(True)
+        self._lanes_container.setWidget(self._lanes)
+
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._plot_widget)      # overlay mode
+        self._stack.addWidget(self._lanes_container)  # lanes mode
+        splitter.addWidget(self._stack)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([300, 900])
+        layout.addWidget(splitter)
+
+        # Crosshair (overlay mode); lanes mode coordinates its own vlines
+        self._crosshair = Crosshair(self._plot_widget, on_move=self._on_cursor_move)
+        self._lanes_proxy = pg.SignalProxy(
+            self._lanes.scene().sigMouseMoved, rateLimit=60,
+            slot=self._on_lanes_mouse_move,
+        )
+
+        # Drag & drop from DBC browser (plot widget + viewport + this widget)
+        self.setAcceptDrops(True)
+        self._drag_filter = _PlotDragFilter(self)
+        self._plot_widget.installEventFilter(self._drag_filter)
+        self._plot_widget.viewport().installEventFilter(self._drag_filter)
 
         # Update timer
         self._update_timer = QTimer(self)
         self._update_timer.timeout.connect(self._update_plot)
         self._update_timer.start(50)  # 20 Hz update rate
 
-    def add_signal(self, signal_name: str, unit: str = "", color=None):
+    # ------------------------------------------------------------ drag&drop
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(SIGNALS_MIME_TYPE):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if event.mimeData().hasFormat(SIGNALS_MIME_TYPE):
+            self.handle_mime_drop(event.mimeData())
+            event.acceptProposedAction()
+
+    def handle_mime_drop(self, mime_data):
+        """Parse dropped DBC-signal mime data and emit signals_dropped."""
+        try:
+            raw = bytes(mime_data.data(SIGNALS_MIME_TYPE)).decode("utf-8")
+            entries = json.loads(raw)
+        except Exception as e:
+            logger.warning(f"Failed to parse dropped signals: {e}")
+            return
+        if isinstance(entries, list) and entries:
+            self.signals_dropped.emit(entries)
+
+    # -------------------------------------------------------- signal admin
+
+    def _alloc_color(self) -> QColor:
+        if not self._color_pool:
+            self._color_pool = list(range(len(_PALETTE)))
+        return _PALETTE[self._color_pool.pop(0)]
+
+    def _free_color(self, color: QColor):
+        for idx, palette_color in enumerate(_PALETTE):
+            if palette_color == color and idx not in self._color_pool:
+                self._color_pool.append(idx)
+                self._color_pool.sort()
+                return
+
+    def add_signal(self, signal_name: str, unit: str = "", color: Optional[QColor] = None,
+                   is_discrete: bool = False, y_min: Optional[float] = None,
+                   y_max: Optional[float] = None, enum_labels: Optional[dict] = None) -> bool:
         """Add a signal to plot."""
         if signal_name in self._plots:
             return False
 
-        plot_item = SignalPlotItem(signal_name, unit, color)
-        plot_item.plot_data_item = self._plot_widget.plot(
-            pen=pg.mkPen(color=plot_item.color, width=2),
-            name=f"{signal_name} ({unit})" if unit else signal_name
+        assigned = color or self._alloc_color()
+        plot_item = SignalPlotItem(
+            signal_name, unit, assigned, is_discrete=is_discrete,
+            y_min=y_min, y_max=y_max, enum_labels=enum_labels,
         )
+        plot_kwargs = dict(
+            pen=pg.mkPen(color=assigned, width=2),
+            name=f"{signal_name} ({unit})" if unit else signal_name,
+        )
+        if is_discrete:
+            # CANoe-style: value holds until the next sample arrives
+            plot_kwargs["stepMode"] = "right"
+        plot_item.plot_data_item = self._plot_widget.plot(**plot_kwargs)
+
+        # Lanes mode curve (data is shared; curves just render the buffers)
+        plot_item.lane_curve = self._lanes.add_signal(plot_item)
+        self._connect_first_lane_vb()
+        # Apply current time-axis config to the new lane's bottom axis
+        for axis in self._lanes.bottom_axes():
+            if isinstance(axis, _TimeAxis):
+                axis.configure(self._time_axis.mode, self._epoch_base)
+
         self._plots[signal_name] = plot_item
+        self._sidebar.add_signal(signal_name, unit, assigned)
         self._update_signal_count()
         self.signal_added.emit(signal_name)
         logger.info(f"Added signal to plot: {signal_name}")
         return True
 
-    def remove_signal(self, signal_name: str):
+    def add_signals_batch(self, entries: List[dict]) -> int:
+        """Add multiple signals; entries are add_signal kwargs dicts."""
+        added = 0
+        for entry in entries:
+            if self.add_signal(**entry):
+                added += 1
+        return added
+
+    def _connect_first_lane_vb(self):
+        """(Re)connect follow-auto-disable to the first lane's ViewBox."""
+        lane_vb = self._lanes.first_view_box()
+        if lane_vb is None or lane_vb is getattr(self, "_connected_lane_vb", None):
+            return
+        old = getattr(self, "_connected_lane_vb", None)
+        if old is not None:
+            try:
+                old.sigRangeChanged.disconnect(self._on_range_changed)
+            except (TypeError, RuntimeError):
+                pass
+        lane_vb.sigRangeChanged.connect(self._on_range_changed)
+        self._connected_lane_vb = lane_vb
+
+    def remove_signal(self, signal_name: str) -> bool:
         """Remove a signal from plot."""
         if signal_name not in self._plots:
             return False
@@ -143,92 +400,232 @@ class GraphicView(QWidget):
         plot_item = self._plots.pop(signal_name)
         if plot_item.plot_data_item:
             self._plot_widget.removeItem(plot_item.plot_data_item)
+        self._lanes.remove_signal(signal_name)
+        self._connect_first_lane_vb()
+        self._free_color(plot_item.color)
+        self._sidebar.remove_signal(signal_name)
         self._update_signal_count()
         self.signal_removed.emit(signal_name)
         return True
 
-    def update_signal(self, signal_name: str, timestamp: float, value: float):
-        """Update a signal data point."""
-        if self._paused or signal_name not in self._plots:
-            return
+    def set_signal_visible(self, signal_name: str, visible: bool):
+        plot_item = self._plots.get(signal_name)
+        if plot_item:
+            plot_item.visible = visible
+            if plot_item.plot_data_item:
+                plot_item.plot_data_item.setVisible(visible)
+            if plot_item.lane_curve:
+                plot_item.lane_curve.setVisible(visible)
 
-        self._plots[signal_name].add_point(timestamp, value)
+    def _on_sidebar_color_changed(self, signal_name: str, color: QColor):
+        plot_item = self._plots.get(signal_name)
+        if plot_item:
+            self._free_color(plot_item.color)
+            plot_item.color = color
+            if plot_item.plot_data_item:
+                plot_item.plot_data_item.setPen(pg.mkPen(color=color, width=2))
+            self._lanes.set_pen(signal_name, color)
+            self._sidebar.set_color(signal_name, color)
+
+    # -------------------------------------------------------------- ingest
+
+    def _ensure_time_base(self, msg: CANMessage):
+        if self._t0 is not None:
+            return
+        self._t0 = msg.timestamp
+        if msg.absolute_timestamp is not None:
+            self._epoch_base = msg.absolute_timestamp
+        elif msg.timestamp > _EPOCH_THRESHOLD:
+            self._epoch_base = msg.timestamp
+        else:
+            self._epoch_base = None
+        self._configure_time_axes(self._time_axis.mode)
 
     def process_messages(self, msgs: list):
-        """Process multiple CAN messages in a batch (much faster than process_message)."""
+        """Process multiple CAN messages in a batch (much faster than per-message)."""
         if self._paused or not msgs:
             return
         for msg in msgs:
+            self._ensure_time_base(msg)
+            rel_t = msg.timestamp - self._t0
             for sig_name, sig_value in msg.signals.items():
-                full_name = f"{msg.name}.{sig_name}"
-                if full_name in self._plots:
-                    self._plots[full_name].add_point(msg.timestamp, sig_value.physical_value)
-                elif sig_name in self._plots:
-                    self._plots[sig_name].add_point(msg.timestamp, sig_value.physical_value)
+                plot_item = self._plots.get(f"{msg.name}.{sig_name}") or self._plots.get(sig_name)
+                if plot_item is not None:
+                    plot_item.add_point(rel_t, sig_value.physical_value)
+            if self._last_timestamp is None or rel_t > self._last_timestamp:
+                self._last_timestamp = rel_t
 
     def process_message(self, msg: CANMessage):
         """Process a single CAN message and update all matching signals."""
-        if self._paused:
-            return
+        self.process_messages([msg])
 
-        for sig_name, sig_value in msg.signals.items():
-            full_name = f"{msg.name}.{sig_name}"
-            if full_name in self._plots:
-                self._plots[full_name].add_point(msg.timestamp, sig_value.physical_value)
-            elif sig_name in self._plots:
-                self._plots[sig_name].add_point(msg.timestamp, sig_value.physical_value)
+    def update_signal(self, signal_name: str, timestamp: float, value: float):
+        """Update a signal data point (external/manual feeds)."""
+        if self._paused or signal_name not in self._plots:
+            return
+        if self._t0 is None:
+            self._t0 = timestamp
+            self._epoch_base = timestamp if timestamp > _EPOCH_THRESHOLD else None
+        rel_t = timestamp - self._t0
+        self._plots[signal_name].add_point(rel_t, value)
+        if self._last_timestamp is None or rel_t > self._last_timestamp:
+            self._last_timestamp = rel_t
+
+    # -------------------------------------------------------------- clear
 
     def clear_signal(self, signal_name: str):
         """Clear a signal's data."""
         if signal_name in self._plots:
             self._plots[signal_name].clear()
 
-    def _clear_all(self):
-        """Clear all plotted signals."""
+    def clear_data(self):
+        """Clear all plotted data (signals stay registered) and re-base time."""
         for plot_item in self._plots.values():
             plot_item.clear()
-        self._plot_widget.clear()
-        # Recreate plot items
-        for plot_item in self._plots.values():
-            plot_item.plot_data_item = self._plot_widget.plot(
-                pen=pg.mkPen(color=plot_item.color, width=2),
-                name=f"{plot_item.name} ({plot_item.unit})" if plot_item.unit else plot_item.name
-            )
+            if plot_item.plot_data_item:
+                plot_item.plot_data_item.setData([], [])
+            if plot_item.lane_curve:
+                plot_item.lane_curve.setData([], [])
+        self._t0 = None
+        self._epoch_base = None
+        self._last_timestamp = None
+        self._sidebar.clear_values()
+        self._readout_label.setText("")
+
+    def reset_time_base(self):
+        """Re-base relative time on the next ingested message.
+
+        Only meaningful when the plot holds no data; use clear_data() first
+        if data exists.
+        """
+        if not any(p.timestamps for p in self._plots.values()):
+            self._t0 = None
+            self._epoch_base = None
+            self._last_timestamp = None
+
+    # ------------------------------------------------------------- render
+
+    @property
+    def _lanes_active(self) -> bool:
+        return self._stack.currentWidget() == self._lanes_container
+
+    def _active_curve(self, plot_item: SignalPlotItem):
+        return plot_item.lane_curve if self._lanes_active else plot_item.plot_data_item
+
+    def _set_x_range(self, minimum: float, maximum: float):
+        self._setting_range = True
+        try:
+            if self._lanes_active:
+                self._lanes.set_x_range(minimum, maximum)
+            else:
+                self._plot_widget.setXRange(minimum, maximum, padding=0)
+        finally:
+            self._setting_range = False
 
     def _update_plot(self):
-        """Update plot display."""
-        if not self._plots:
+        """Update plot display (20 Hz)."""
+        if not self._plots or self._last_timestamp is None:
             return
 
-        # Find time range
-        all_timestamps = []
-        for plot_item in self._plots.values():
-            if plot_item.timestamps:
-                all_timestamps.extend(plot_item.timestamps)
+        max_time = self._last_timestamp
 
-        if not all_timestamps:
-            return
-
-        max_time = max(all_timestamps)
-        min_time = max(0, max_time - self._time_window)
-
-        # Update each plot
-        for plot_item in self._plots.values():
-            if not plot_item.timestamps:
-                continue
-
-            t, v = plot_item.get_data()
-            # Filter to time window
-            mask = t >= min_time
-            if mask.any():
-                plot_item.plot_data_item.setData(t[mask], v[mask])
-
-        # Update X axis range
         if self._follow_mode:
-            self._plot_widget.setXRange(min_time, max_time + 0.5, padding=0)
+            # Follow mode: only upload the sliding time window
+            min_time = max(0.0, max_time - self._time_window)
+            for plot_item in self._plots.values():
+                curve = self._active_curve(plot_item)
+                if not plot_item.timestamps or curve is None:
+                    continue
+                t, v = plot_item.get_data()
+                mask = t >= min_time
+                if mask.any():
+                    curve.setData(t[mask], v[mask])
+            self._set_x_range(min_time, max_time + 0.5)
+        else:
+            # Free pan/zoom (incl. Fit All): upload full buffers so data
+            # outside the follow window stays visible
+            for plot_item in self._plots.values():
+                curve = self._active_curve(plot_item)
+                if not plot_item.timestamps or curve is None:
+                    continue
+                t, v = plot_item.get_data()
+                curve.setData(t, v)
 
-    def _update_signal_count(self):
-        self._signal_count_label.setText(f"Signals: {len(self._plots)}")
+        if self._lanes_active:
+            self._update_lane_y_ranges()
+
+        # Sidebar stats at ~10 Hz to limit churn
+        self._stats_tick = not self._stats_tick
+        if self._stats_tick:
+            stats = {
+                name: (p.current, p.run_min, p.run_max)
+                for name, p in self._plots.items()
+            }
+            self._sidebar.update_values(stats)
+
+    def _update_lane_y_ranges(self):
+        """Set each lane's Y range from DBC min/max or running stats.
+
+        DBC range wins when available (CANoe default); otherwise the lane
+        follows running min/max with 10% padding. Constant-value signals get
+        a synthetic ±1 span so they stay visible. Updates are deduplicated
+        to avoid per-tick range churn.
+        """
+        for plot_item in self._plots.values():
+            if plot_item.run_min is None:
+                continue
+            y0 = plot_item.y_min if plot_item.y_min is not None else plot_item.run_min
+            y1 = plot_item.y_max if plot_item.y_max is not None else plot_item.run_max
+            y0, y1 = float(y0), float(y1)
+            if y0 == y1:
+                y0, y1 = y0 - 1.0, y1 + 1.0
+            key = (round(y0, 6), round(y1, 6))
+            if getattr(plot_item, "_lane_y_applied", None) == key:
+                continue
+            plot_item._lane_y_applied = key
+            self._lanes.set_y_range(plot_item.name, y0, y1)
+
+    # ------------------------------------------------------------ crosshair
+
+    def _on_lanes_mouse_move(self, evt):
+        """Mirror the cursor across all lanes and update the readout."""
+        pos = evt[0]
+        vb = self._lanes.first_view_box()
+        if vb is None:
+            return
+        if not self._lanes.sceneBoundingRect().contains(pos):
+            return
+        x = vb.mapSceneToView(pos).x()
+        self._lanes.set_cursor_x(x)
+        self._on_cursor_move(x)
+
+    def _on_cursor_move(self, x: float):
+        """Update the per-signal readout for the cursor position (≤10 Hz)."""
+        import time as _time
+        now = _time.monotonic()
+        if now - self._last_readout < 0.1:
+            return
+        self._last_readout = now
+
+        parts = []
+        for name, plot_item in self._plots.items():
+            if not plot_item.visible:
+                continue
+            value = plot_item.value_at(x)
+            if value is None:
+                continue
+            text = f"{name}: {value:.3f}"
+            if plot_item.unit:
+                text += f" {plot_item.unit}"
+            parts.append(text)
+        self._readout_label.setText("   |   ".join(parts))
+
+    # -------------------------------------------------------------- events
+
+    def _on_range_changed(self):
+        # Manual pan/zoom disables follow mode (like CANoe)
+        if not self._setting_range and self._follow_mode:
+            self._follow_btn.setChecked(False)
 
     def _on_pause_toggle(self, checked: bool):
         self._paused = checked
@@ -237,11 +634,82 @@ class GraphicView(QWidget):
     def _on_follow_toggle(self, checked: bool):
         self._follow_mode = checked
 
+    def _on_zoom_toggle(self, checked: bool):
+        mode = pg.ViewBox.RectMode if checked else pg.ViewBox.PanMode
+        self._plot_widget.getViewBox().setMouseMode(mode)
+        self._lanes.set_mouse_mode(mode)
+
+    def _on_lanes_toggle(self, checked: bool):
+        """Switch between overlay and stacked-lane rendering."""
+        # Capture the outgoing mode's X range so the new mode keeps context
+        old_range = None
+        if checked:
+            old_range = self._plot_widget.getViewBox().viewRange()[0]
+        else:
+            vb = self._lanes.first_view_box()
+            if vb is not None:
+                old_range = vb.viewRange()[0]
+
+        self._stack.setCurrentWidget(self._lanes_container if checked else self._plot_widget)
+        self._crosshair.set_visible(not checked)
+        if not checked:
+            self._lanes.set_cursor_x(None)
+
+        # Newly shown mode has stale curves — upload everything once
+        for plot_item in self._plots.values():
+            curve = self._active_curve(plot_item)
+            if plot_item.timestamps and curve is not None:
+                t, v = plot_item.get_data()
+                curve.setData(t, v)
+
+        if self._follow_mode and self._last_timestamp is not None:
+            min_time = max(0.0, self._last_timestamp - self._time_window)
+            self._set_x_range(min_time, self._last_timestamp + 0.5)
+        elif old_range and old_range[1] > old_range[0]:
+            self._set_x_range(old_range[0], old_range[1])
+
+    def _on_fit_all(self):
+        if self._last_timestamp is None:
+            return
+        self._follow_btn.setChecked(False)
+        self._set_x_range(0.0, self._last_timestamp + 0.5)
+
+    def _on_timebase_changed(self, text: str):
+        mode = "absolute" if text.lower().startswith("abs") else "relative"
+        self._configure_time_axes(mode)
+        self._plot_widget.setLabel(
+            "bottom", "Time", "s" if mode == "relative" else None
+        )
+
+    def _configure_time_axes(self, mode: str):
+        """Apply time-base mode + epoch to overlay and all lane bottom axes."""
+        self._time_axis.configure(mode, self._epoch_base)
+        for axis in self._lanes.bottom_axes():
+            if isinstance(axis, _TimeAxis):
+                axis.configure(mode, self._epoch_base)
+
     def _on_window_changed(self, value: int):
         self._time_window = float(value)
 
+    def _update_signal_count(self):
+        self._signal_count_label.setText(f"Signals: {len(self._plots)}")
+
+    # --------------------------------------------------------------- misc
+
     def get_plotted_signals(self) -> List[str]:
         return list(self._plots.keys())
+
+    def get_signal_meta(self, signal_name: str) -> Optional[dict]:
+        plot_item = self._plots.get(signal_name)
+        if not plot_item:
+            return None
+        return {
+            "name": plot_item.name,
+            "unit": plot_item.unit,
+            "visible": plot_item.visible,
+            "color": plot_item.color.name() if plot_item.color else None,
+            "is_discrete": plot_item.is_discrete,
+        }
 
     def set_paused(self, paused: bool):
         self._paused = paused

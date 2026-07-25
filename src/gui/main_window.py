@@ -42,6 +42,13 @@ class MainWindow(QMainWindow):
         self._log_manager = QtLogManager(self)
         self._filter_manager = QtFilterManager(self)
 
+        # Live RX batching: messages queue up per-frame, GUI updates in 50ms
+        # batches (same pattern as playback) to avoid per-message UI churn.
+        self._live_queue = []
+        self._live_timer = QTimer(self)
+        self._live_timer.timeout.connect(self._on_live_batch)
+        self._live_timer.start(50)
+
         # UI Components
         self._trace_view = TraceView(self)
         self._dbc_browser = DBCBrowser(self._dbc_manager, self)
@@ -131,12 +138,12 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
 
         load_playback_action = QAction("&Playback Log...", self)
-        load_playback_action.setShortcut("Ctrl+O")
+        load_playback_action.setShortcut("Ctrl+P")
         load_playback_action.triggered.connect(self._on_load_playback)
         file_menu.addAction(load_playback_action)
 
         stop_playback_action = QAction("Stop Play&back", self)
-        stop_playback_action.setShortcut("Ctrl+Shift+O")
+        stop_playback_action.setShortcut("Ctrl+Shift+P")
         stop_playback_action.triggered.connect(self._on_stop_playback)
         file_menu.addAction(stop_playback_action)
 
@@ -217,7 +224,7 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
 
         self._play_btn = QPushButton("▶ Play")
-        self._play_btn.setToolTip("Playback log file")
+        self._play_btn.setToolTip("Playback log file (Ctrl+P)")
         self._play_btn.clicked.connect(self._on_load_playback)
         toolbar.addWidget(self._play_btn)
 
@@ -308,12 +315,20 @@ class MainWindow(QMainWindow):
 
         # DBC Browser signals
         self._dbc_browser.signal_dragged.connect(self._on_signal_dragged_to_graphic)
+        self._dbc_browser.signals_plot_requested.connect(self._on_signals_plot_requested)
+
+        # Graphic View drag & drop
+        self._graphic_view.signals_dropped.connect(self._on_signals_dropped)
 
         # Signal Extractor panel
         self._signal_extractor_panel.extraction_completed.connect(self._on_extraction_completed)
 
-    def _on_message_received(self, msg: CANMessage):
-        """Handle received CAN message."""
+    def _prepare_message(self, msg: CANMessage) -> bool:
+        """Decode, filter and record a single message.
+
+        Returns True if the message passed the filter and should be shown.
+        Recording stays per-message for log integrity.
+        """
         # Apply DBC decoding
         signals = self._dbc_manager.decode_message(msg.arbitration_id, msg.data)
         if signals:
@@ -322,17 +337,27 @@ class MainWindow(QMainWindow):
 
         # Apply filter
         if not self._filter_manager.apply_filter(msg):
-            return
+            return False
 
         # Record if active
         if self._log_manager.is_recording():
             self._log_manager.write_message(msg)
 
-        # Update graphic view with decoded signals
-        self._graphic_view.process_message(msg)
+        return True
 
-        # Add to trace view
-        self._trace_view.add_message(msg)
+    def _on_message_received(self, msg: CANMessage):
+        """Handle received CAN message: prepare per-frame, queue for batch UI."""
+        if self._prepare_message(msg):
+            self._live_queue.append(msg)
+
+    def _on_live_batch(self):
+        """Drain the live RX queue and update views in one batch (20 Hz)."""
+        if not self._live_queue:
+            return
+        batch = self._live_queue
+        self._live_queue = []
+        self._graphic_view.process_messages(batch)
+        self._trace_view.add_messages(batch)
 
     def _on_message_sent(self, msg: CANMessage):
         """Handle sent CAN message."""
@@ -463,6 +488,9 @@ class MainWindow(QMainWindow):
         self._stop_play_btn.setEnabled(True)
         self._progress.setVisible(True)
         self._statusbar.showMessage("Playback started", 3000)
+        # Playback timestamps are 0-based relative; re-base the plot so old
+        # live data doesn't mix with the playback time domain.
+        self._graphic_view.clear_data()
         # Start playback polling timer (50ms batch)
         self._playback_timer = QTimer(self)
         self._playback_timer.timeout.connect(self._on_playback_batch)
@@ -475,22 +503,8 @@ class MainWindow(QMainWindow):
         batch = self._log_manager.get_playback_batch(max_size=100)
         if not batch:
             return
-        # Batch process: decode DBC, then update graphic, then update trace
-        decoded_batch = []
-        for msg in batch:
-            # Apply DBC decoding
-            signals = self._dbc_manager.decode_message(msg.arbitration_id, msg.data)
-            if signals:
-                msg.signals = signals
-                msg.dbc_message = self._dbc_manager.get_message_by_id(msg.arbitration_id)
-            # Apply filter
-            if not self._filter_manager.apply_filter(msg):
-                continue
-            decoded_batch.append(msg)
-            # Record if active
-            if self._log_manager.is_recording():
-                self._log_manager.write_message(msg)
-        
+        decoded_batch = [msg for msg in batch if self._prepare_message(msg)]
+
         # Batch GUI updates (much faster than per-message)
         if decoded_batch:
             self._graphic_view.process_messages(decoded_batch)
@@ -539,11 +553,46 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.warning(self, "Not Connected", "Please connect to CAN bus first.")
 
+    def _signal_plot_kwargs(self, msg_name: str, sig_name: str) -> dict:
+        """Build add_signal kwargs with DBC metadata (unit, discrete, range)."""
+        full_name = f"{msg_name}.{sig_name}"
+        kwargs = {"signal_name": full_name}
+        sig = self._dbc_manager.get_signal(full_name)
+        if sig is not None:
+            kwargs["unit"] = getattr(sig, "unit", "") or ""
+            minimum = getattr(sig, "minimum", None)
+            maximum = getattr(sig, "maximum", None)
+            kwargs["y_min"] = minimum
+            kwargs["y_max"] = maximum
+            choices = getattr(sig, "choices", None)
+            if choices:
+                kwargs["is_discrete"] = True
+                kwargs["enum_labels"] = {int(k): str(v) for k, v in choices.items()}
+            else:
+                kwargs["is_discrete"] = (minimum == 0 and maximum == 1)
+        return kwargs
+
     def _on_signal_dragged_to_graphic(self, db_name: str, msg_name: str, sig_name: str):
         """Add a signal to graphic view when dragged from DBC browser."""
-        full_name = f"{msg_name}.{sig_name}"
-        self._graphic_view.add_signal(full_name)
-        self._statusbar.showMessage(f"Added signal to plot: {full_name}", 3000)
+        kwargs = self._signal_plot_kwargs(msg_name, sig_name)
+        self._graphic_view.add_signal(**kwargs)
+        self._statusbar.showMessage(f"Added signal to plot: {kwargs['signal_name']}", 3000)
+
+    def _on_signals_plot_requested(self, signals: list):
+        """Add multiple signals from the DBC browser context menu."""
+        entries = [self._signal_plot_kwargs(msg, sig) for _, msg, sig in signals]
+        added = self._graphic_view.add_signals_batch(entries)
+        self._statusbar.showMessage(f"Added {added} signal(s) to plot", 3000)
+
+    def _on_signals_dropped(self, entries: list):
+        """Add signals dropped onto the graphic view from the DBC browser."""
+        kwargs_list = [
+            self._signal_plot_kwargs(e["msg"], e["signal"])
+            for e in entries
+            if "msg" in e and "signal" in e
+        ]
+        added = self._graphic_view.add_signals_batch(kwargs_list)
+        self._statusbar.showMessage(f"Added {added} signal(s) to plot", 3000)
 
     def _on_extract_signals(self):
         """Open signal extractor panel and raise it."""

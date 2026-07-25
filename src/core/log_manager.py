@@ -295,6 +295,15 @@ class LogManager(EventEmitter):
             logger.warning("No messages to playback")
             return False
 
+        # Normalize timestamps to 0-based relative time so plots, fit-all and
+        # live/playback overlay share one time domain. The original absolute
+        # timestamp is preserved on each message for trace display.
+        base_time = self._messages[0].timestamp
+        if base_time > 1e6:  # epoch-style timestamps only; already-relative logs pass through
+            for msg in self._messages:
+                msg.absolute_timestamp = msg.timestamp
+                msg.timestamp = msg.timestamp - base_time
+
         self._playback_engine = PlaybackEngine(self._messages, speed, loop)
         self._playback_engine.on('playback_stopped', lambda: self.emit('playback_stopped'))
         self._playback_engine.on('playback_progress', lambda p: self.emit('playback_progress', p))

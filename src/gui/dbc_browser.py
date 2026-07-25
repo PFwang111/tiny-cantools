@@ -1,10 +1,11 @@
 """DBC Browser for CANalyzer - tree view for DBC database navigation."""
 
+import json
 import logging
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
-from PySide6.QtCore import Qt, Signal, QModelIndex
-from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont
+from PySide6.QtCore import Qt, Signal, QModelIndex, QMimeData
+from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QDrag
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTreeView, QLineEdit, QHBoxLayout,
     QPushButton, QLabel, QMenu, QMessageBox, QAbstractItemView
@@ -14,6 +15,34 @@ from ..core.dbc_manager import DBCManager
 
 logger = logging.getLogger(__name__)
 
+# Custom MIME type carrying a JSON list of {"db", "msg", "signal"} entries
+SIGNALS_MIME_TYPE = "application/x-canalyzer-signals"
+
+
+class _SignalTreeView(QTreeView):
+    """QTreeView that drags selected DBC signals as JSON mime data."""
+
+    def __init__(self, browser: "DBCBrowser", parent=None):
+        super().__init__(parent)
+        self._browser = browser
+
+    def startDrag(self, supported_actions):
+        signals = self._browser.get_selected_signals()
+        if not signals:
+            # Not dragging signal rows — fall back to default (no-op) behavior
+            return
+
+        payload = [
+            {"db": db, "msg": msg, "signal": sig} for db, msg, sig in signals
+        ]
+        mime = QMimeData()
+        mime.setData(SIGNALS_MIME_TYPE, json.dumps(payload).encode("utf-8"))
+        mime.setText(", ".join(f"{m}.{s}" for _, m, s in signals))
+
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.CopyAction)
+
 
 class DBCBrowser(QWidget):
     """DBC browser widget showing database tree structure."""
@@ -21,6 +50,7 @@ class DBCBrowser(QWidget):
     signal_selected = Signal(str, str, str)  # db_name, msg_name, signal_name
     message_selected = Signal(str, str)      # db_name, msg_name
     signal_dragged = Signal(str, str, str)   # db_name, msg_name, signal_name
+    signals_plot_requested = Signal(list)    # list of (db_name, msg_name, sig_name)
 
     def __init__(self, dbc_manager: DBCManager, parent=None):
         super().__init__(parent)
@@ -55,7 +85,7 @@ class DBCBrowser(QWidget):
         layout.addWidget(self._search_edit)
 
         # Tree
-        self._tree = QTreeView()
+        self._tree = _SignalTreeView(self)
         self._model = QStandardItemModel()
         self._model.setHorizontalHeaderLabels(["Name", "ID/Type", "Details"])
         self._tree.setModel(self._model)
@@ -240,10 +270,18 @@ class DBCBrowser(QWidget):
 
         if len(parts) == 3:  # Signal
             plot_action = menu.addAction("📈 Plot signal")
+            selected = self.get_selected_signals()
+            plot_multi_action = None
+            if len(selected) > 1:
+                plot_multi_action = menu.addAction(
+                    f"📈 Plot {len(selected)} selected signals"
+                )
             send_action = menu.addAction("📤 Send signal")
             action = menu.exec(self._tree.viewport().mapToGlobal(pos))
             if action == plot_action:
                 self.signal_dragged.emit(parts[0], parts[1], parts[2])
+            elif plot_multi_action is not None and action == plot_multi_action:
+                self.signals_plot_requested.emit(selected)
             elif action == send_action:
                 self._send_signal(parts[0], parts[1], parts[2])
         elif len(parts) == 2:  # Message

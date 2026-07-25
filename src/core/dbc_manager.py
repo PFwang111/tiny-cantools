@@ -133,6 +133,13 @@ class DBCManager(EventEmitter):
                     except Exception:
                         raw_value = int(value) if isinstance(value, (int, float)) else 0
 
+                # Choice-valued signals decode to strings ("N", "D"...):
+                # keep the numeric value usable for plotting/thresholds
+                if not isinstance(value, (int, float)) and sig is not None:
+                    scale = getattr(sig, "scale", 1) or 1
+                    offset = getattr(sig, "offset", 0) or 0
+                    physical_value = float(raw_value) * scale + offset
+
                 # Get enum value if available
                 enum_value = ""
                 if sig and sig.choices and raw_value in sig.choices:

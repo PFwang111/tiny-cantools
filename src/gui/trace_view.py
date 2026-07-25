@@ -3,7 +3,10 @@
 import logging
 from typing import Optional, Dict, List
 
-from PySide6.QtCore import Qt, Signal, QTimer, QAbstractTableModel, QModelIndex, QSize
+from PySide6.QtCore import (
+    Qt, Signal, QTimer, QAbstractTableModel, QModelIndex, QSize,
+    QSortFilterProxyModel
+)
 from PySide6.QtGui import QColor, QBrush, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTableView, QHeaderView, QAbstractItemView,
@@ -13,6 +16,39 @@ from PySide6.QtWidgets import (
 from ..core.message import CANMessage, Direction
 
 logger = logging.getLogger(__name__)
+
+
+class TraceFilterProxyModel(QSortFilterProxyModel):
+    """Filter proxy matching hex CAN IDs and message names (case-insensitive)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ""
+
+    def set_filter_text(self, text: str):
+        self._text = text.strip().lower()
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
+        if not self._text:
+            return True
+        model = self.sourceModel()
+        msg = model.get_message(source_row) if model else None
+        if msg is None:
+            return False
+        text = self._text
+        # Hex ID: matches both "0x123" and "123" style input
+        if text in msg.id_hex.lower():
+            return True
+        if text.startswith("0x") and text[2:] in msg.id_hex.lower():
+            return True
+        # Message name
+        if text in msg.name.lower():
+            return True
+        # Channel number
+        if text == str(msg.channel + 1):
+            return True
+        return False
 
 
 class TraceTableModel(QAbstractTableModel):
@@ -56,6 +92,10 @@ class TraceTableModel(QAbstractTableModel):
 
         if role == Qt.DisplayRole:
             if col == 0:
+                # Playback messages carry the original wall-clock time in
+                # absolute_timestamp; show relative + absolute then.
+                if msg.absolute_timestamp is not None:
+                    return f"{msg.timestamp:.6f} ({msg.absolute_timestamp:.3f})"
                 return f"{msg.timestamp:.6f}"
             elif col == 1:
                 return str(msg.channel + 1)
@@ -204,11 +244,9 @@ class TraceView(QWidget):
         self._filter_edit = QLineEdit()
         self._filter_edit.setPlaceholderText("Filter by ID (hex) or name...")
         self._filter_edit.setMaximumWidth(250)
+        self._filter_edit.setClearButtonEnabled(True)
+        self._filter_edit.textChanged.connect(self._on_filter_text_changed)
         toolbar.addWidget(self._filter_edit)
-
-        self._filter_btn = QPushButton("🔍 Filter")
-        self._filter_btn.clicked.connect(self._apply_filter)
-        toolbar.addWidget(self._filter_btn)
 
         self._row_count_label = QLabel("Rows: 0")
         toolbar.addWidget(self._row_count_label)
@@ -218,7 +256,9 @@ class TraceView(QWidget):
         # Table
         self._table = QTableView()
         self._model = TraceTableModel(self)
-        self._table.setModel(self._model)
+        self._proxy = TraceFilterProxyModel(self)
+        self._proxy.setSourceModel(self._model)
+        self._table.setModel(self._proxy)
 
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -279,7 +319,7 @@ class TraceView(QWidget):
             self._table.scrollToBottom()
 
     def _on_double_click(self, index):
-        msg = self._model.get_message(index.row())
+        msg = self._model.get_message(self._proxy.mapToSource(index).row())
         if msg:
             self.message_double_clicked.emit(msg)
 
@@ -288,7 +328,7 @@ class TraceView(QWidget):
         if not index.isValid():
             return
 
-        msg = self._model.get_message(index.row())
+        msg = self._model.get_message(self._proxy.mapToSource(index).row())
         if not msg:
             return
 
@@ -311,6 +351,7 @@ class TraceView(QWidget):
         details = f"""Message Details:
 
 Timestamp: {msg.timestamp:.6f}
+Absolute Timestamp: {f'{msg.absolute_timestamp:.6f}' if msg.absolute_timestamp is not None else '-'}
 Channel: {msg.channel + 1}
 Direction: {'TX' if msg.direction == Direction.TX else 'RX'}
 ID: {msg.id_hex} ({msg.arbitration_id})
@@ -330,18 +371,14 @@ Signals:
 
         QMessageBox.information(self, "Message Details", details)
 
-    def _apply_filter(self):
-        text = self._filter_edit.text().strip()
-        if not text:
-            return
-        # TODO: Implement filter logic
-        logger.info(f"Filter applied: {text}")
+    def _on_filter_text_changed(self, text: str):
+        self._proxy.set_filter_text(text)
 
     def get_selected_messages(self) -> List[CANMessage]:
         """Get selected messages."""
         messages = []
         for index in self._table.selectionModel().selectedRows():
-            msg = self._model.get_message(index.row())
+            msg = self._model.get_message(self._proxy.mapToSource(index).row())
             if msg:
                 messages.append(msg)
         return messages

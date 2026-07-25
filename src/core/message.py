@@ -61,6 +61,11 @@ class CANMessage:
     # Count of occurrences
     count: int = 1
 
+    # Original absolute timestamp (set when `timestamp` is normalized to a
+    # 0-based relative value, e.g. for log playback); None when `timestamp`
+    # is already absolute (live capture).
+    absolute_timestamp: Optional[float] = None
+
     def __post_init__(self):
         if isinstance(self.data, list):
             self.data = bytes(self.data)
