@@ -628,6 +628,9 @@ class MainWindow(QMainWindow):
         # Route to user scripts (SCR-001, pre-filter so scripts see everything)
         self._script_engine.process_message(msg)
 
+        # Event-response rules (SIM-005)
+        self._simulator.process_rx(msg)
+
         # Apply filter
         if not self._filter_manager.apply_filter(msg):
             return False
