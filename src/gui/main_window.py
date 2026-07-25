@@ -6,7 +6,7 @@ from collections import deque
 from typing import Optional
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QSettings, QDir
+from PySide6.QtCore import Qt, QTimer, QSettings, QDir, Signal
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
@@ -31,6 +31,9 @@ from .watch_panel import WatchPanel
 from .stats_panel import StatsPanel
 from .script_panel import ScriptPanel
 from ..core.script_engine import ScriptEngine
+from .simulator_panel import SimulatorPanel
+from ..core.simulator import NodeSimulator
+from ..core.message import Direction
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +161,10 @@ class ChannelMappingDialog(QDialog):
 class MainWindow(QMainWindow):
     """Main window of CANalyzer application."""
 
+    # Qt-side relay for simulator TX batches (simulator emits from its own
+    # thread; this signal is queued to the GUI thread automatically)
+    _sim_tx_relay = Signal(object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("CANalyzer - CAN Bus Analysis Tool")
@@ -259,12 +266,26 @@ class MainWindow(QMainWindow):
         script_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, script_dock)
 
-        # Tabify Send, Test, Signal Extractor, Watch, Stats and Scripts
+        # ECU Node Simulator dock (SIM-001)
+        self._simulator = NodeSimulator(channel=0)
+        self._simulator.on("tx_batch", self._sim_tx_relay.emit)
+        self._sim_tx_relay.connect(self._on_simulator_tx_batch)
+        self._simulator_panel = SimulatorPanel(
+            self._dbc_manager, self._simulator, self
+        )
+        sim_dock = QDockWidget("Node Simulator", self)
+        sim_dock.setObjectName("nodeSimulatorDock")
+        sim_dock.setWidget(self._simulator_panel)
+        sim_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, sim_dock)
+
+        # Tabify Send, Test, Signal Extractor, Watch, Stats, Scripts, Sim
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
         self.tabifyDockWidget(extractor_dock, watch_dock)
         self.tabifyDockWidget(watch_dock, stats_dock)
         self.tabifyDockWidget(stats_dock, script_dock)
+        self.tabifyDockWidget(script_dock, sim_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -853,6 +874,7 @@ class MainWindow(QMainWindow):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
         self._statusbar.showMessage(f"DBC loaded: {name}", 3000)
         self._signal_extractor_panel.on_dbc_loaded()
+        self._simulator_panel.refresh_nodes()
         self._restore_plot_signals()
 
     def _on_dbc_unloaded(self, name: str):
@@ -904,6 +926,31 @@ class MainWindow(QMainWindow):
             self._statusbar.showMessage(
                 "Script tried to send while disconnected", 3000
             )
+
+    def _on_simulator_tx_batch(self, frames: list):
+        """Route a simulator TX batch: to the bus when connected, always to views."""
+        now = time.time()
+        decoded = []
+        for frame_id, data, is_extended, channel, node_name in frames:
+            msg = CANMessage(
+                timestamp=now,
+                channel=channel,
+                arbitration_id=frame_id,
+                is_extended_id=is_extended,
+                dlc=len(data),
+                data=data,
+                direction=Direction.TX,
+            )
+            signals = self._dbc_manager.decode_message(frame_id, data)
+            if signals:
+                msg.signals = signals
+                msg.dbc_message = self._dbc_manager.get_message_by_id(frame_id)
+            decoded.append(msg)
+            if self._can_core.is_connected:
+                self._can_core.send_message(msg)
+        self._trace_view.add_messages(decoded)
+        self._graphic_view.process_messages(decoded)
+        self._watch_panel.process_messages(decoded)
 
     def _signal_plot_kwargs(self, msg_name: str, sig_name: str) -> dict:
         """Build add_signal kwargs with DBC metadata (unit, discrete, range)."""
