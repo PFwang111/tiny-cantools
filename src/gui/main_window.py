@@ -33,6 +33,7 @@ from .script_panel import ScriptPanel
 from ..core.script_engine import ScriptEngine
 from .simulator_panel import SimulatorPanel
 from ..core.simulator import NodeSimulator
+from .control_panel import ControlPanel
 from ..core.message import Direction
 
 logger = logging.getLogger(__name__)
@@ -279,13 +280,22 @@ class MainWindow(QMainWindow):
         sim_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, sim_dock)
 
-        # Tabify Send, Test, Signal Extractor, Watch, Stats, Scripts, Sim
+        # Virtual Control Panel dock (Phase 5.3)
+        self._control_panel = ControlPanel(self._simulator, self)
+        control_dock = QDockWidget("Controls", self)
+        control_dock.setObjectName("controlsDock")
+        control_dock.setWidget(self._control_panel)
+        control_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, control_dock)
+
+        # Tabify Send, Test, Signal Extractor, Watch, Stats, Scripts, Sim, Controls
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
         self.tabifyDockWidget(extractor_dock, watch_dock)
         self.tabifyDockWidget(watch_dock, stats_dock)
         self.tabifyDockWidget(stats_dock, script_dock)
         self.tabifyDockWidget(script_dock, sim_dock)
+        self.tabifyDockWidget(sim_dock, control_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -1109,6 +1119,7 @@ class MainWindow(QMainWindow):
             "dbc_files": list(self._dbc_manager.database_paths.values()),
             "graphic": self._graphic_view.get_config(),
             "watch": self._watch_panel.get_config(),
+            "controls": self._control_panel.get_config(),
             "channel_map": self._log_manager.get_channel_map(),
             "geometry": bytes(self.saveGeometry().toBase64()).decode("ascii"),
             "window_state": bytes(self.saveState().toBase64()).decode("ascii"),
@@ -1187,6 +1198,9 @@ class MainWindow(QMainWindow):
                 )
             except (ValueError, AttributeError):
                 pass
+
+        # Virtual controls (Phase 5.3) — bind to currently simulated nodes
+        self._control_panel.apply_config(project.get("controls", []))
 
         # Window layout
         from PySide6.QtCore import QByteArray
