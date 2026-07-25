@@ -181,6 +181,22 @@ class WatchPanel(QWidget):
     def watched_signals(self) -> List[str]:
         return list(self._entries.keys())
 
+    def get_config(self) -> List[dict]:
+        """Snapshot watch entries for project persistence."""
+        return [
+            {"name": e.name, "unit": e.unit, "low": e.low, "high": e.high}
+            for e in self._entries.values()
+        ]
+
+    def apply_config(self, entries: List[dict]):
+        """Restore watch entries from a project file."""
+        self.clear_all()
+        for entry in entries:
+            name = entry.get("name")
+            if name:
+                self.add_signal(name, entry.get("unit", ""),
+                                entry.get("low"), entry.get("high"))
+
     def clear_all(self):
         self._entries.clear()
         self._items.clear()

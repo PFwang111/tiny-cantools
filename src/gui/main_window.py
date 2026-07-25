@@ -57,6 +57,9 @@ class MainWindow(QMainWindow):
         self._load_samples = deque()
         self._current_bitrate: Optional[int] = None
 
+        # Current project file path (PRJ-001)
+        self._project_path: Optional[str] = None
+
         # UI Components
         self._trace_view = TraceView(self)
         self._dbc_browser = DBCBrowser(self._dbc_manager, self)
@@ -181,6 +184,25 @@ class MainWindow(QMainWindow):
         stop_playback_action.setShortcut("Ctrl+Shift+P")
         stop_playback_action.triggered.connect(self._on_stop_playback)
         file_menu.addAction(stop_playback_action)
+
+        file_menu.addSeparator()
+
+        open_project_action = QAction("&Open Project...", self)
+        open_project_action.setShortcut("Ctrl+Shift+O")
+        open_project_action.triggered.connect(self._on_open_project)
+        file_menu.addAction(open_project_action)
+
+        save_project_action = QAction("&Save Project", self)
+        save_project_action.setShortcut("Ctrl+S")
+        save_project_action.triggered.connect(self._on_save_project)
+        file_menu.addAction(save_project_action)
+
+        save_project_as_action = QAction("Save Project &As...", self)
+        save_project_as_action.triggered.connect(self._on_save_project_as)
+        file_menu.addAction(save_project_as_action)
+
+        self._recent_menu = file_menu.addMenu("Recent Projects")
+        self._recent_menu.aboutToShow.connect(self._populate_recent_menu)
 
         file_menu.addSeparator()
 
@@ -800,6 +822,133 @@ class MainWindow(QMainWindow):
             "</ul>"
             "<p>Built with Python, PySide6, pyqtgraph, python-can, and cantools.</p>"
         )
+
+    # ---------------------------------------------------------- project files
+
+    def _collect_project(self) -> dict:
+        return {
+            "version": 1,
+            "dbc_files": list(self._dbc_manager.database_paths.values()),
+            "graphic": self._graphic_view.get_config(),
+            "watch": self._watch_panel.get_config(),
+            "geometry": bytes(self.saveGeometry().toBase64()).decode("ascii"),
+            "window_state": bytes(self.saveState().toBase64()).decode("ascii"),
+        }
+
+    def _write_project(self, path: str) -> bool:
+        import json
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self._collect_project(), f, indent=2)
+            self._project_path = path
+            self._add_recent_project(path)
+            self._statusbar.showMessage(f"Project saved: {Path(path).name}", 3000)
+            return True
+        except OSError as e:
+            QMessageBox.critical(self, "Save Project", f"Failed to save project:\n{e}")
+            return False
+
+    def _on_save_project(self):
+        if self._project_path:
+            self._write_project(self._project_path)
+        else:
+            self._on_save_project_as()
+
+    def _on_save_project_as(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Project", "project.crsproj",
+            "CANalyzer Projects (*.crsproj *.json)"
+        )
+        if path:
+            self._write_project(path)
+
+    def _on_open_project(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open Project", "",
+            "CANalyzer Projects (*.crsproj *.json);;All Files (*.*)"
+        )
+        if path:
+            self._load_project(path)
+
+    def _load_project(self, path: str):
+        import json
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                project = json.load(f)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, "Open Project", f"Failed to load project:\n{e}")
+            return
+
+        # DBC files (skip already-loaded, warn about missing)
+        missing = []
+        loaded_paths = set(self._dbc_manager.database_paths.values())
+        for dbc_path in project.get("dbc_files", []):
+            if dbc_path in loaded_paths:
+                continue
+            if Path(dbc_path).exists():
+                self._dbc_manager.load_database(dbc_path)
+            else:
+                missing.append(dbc_path)
+
+        # Graphic config: view settings now, signals via lazy DBC restore
+        graphic_cfg = project.get("graphic", {})
+        self._graphic_view.apply_view_config(graphic_cfg)
+        self._pending_plot_signals = graphic_cfg.get("signals", [])
+        self._restore_plot_signals()
+
+        # Watch panel
+        self._watch_panel.apply_config(project.get("watch", []))
+
+        # Window layout
+        from PySide6.QtCore import QByteArray
+        geometry = project.get("geometry")
+        if geometry:
+            self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
+        window_state = project.get("window_state")
+        if window_state:
+            self.restoreState(QByteArray.fromBase64(window_state.encode("ascii")))
+
+        self._project_path = path
+        self._add_recent_project(path)
+        message = f"Project loaded: {Path(path).name}"
+        if missing:
+            message += f" ({len(missing)} DBC file(s) missing)"
+        self._statusbar.showMessage(message, 5000)
+        if missing:
+            logger.warning("DBC files not found: %s", missing)
+            box = QMessageBox(
+                QMessageBox.Warning, "Open Project",
+                "Some DBC files were not found:\n" + "\n".join(missing),
+                QMessageBox.Ok, self,
+            )
+            box.setModal(False)
+            box.setAttribute(Qt.WA_DeleteOnClose)
+            box.show()
+
+    def _recent_projects(self) -> list:
+        return QSettings("CANalyzer", "CANalyzer").value("projects/recent", []) or []
+
+    def _add_recent_project(self, path: str):
+        settings = QSettings("CANalyzer", "CANalyzer")
+        recent = list(self._recent_projects())
+        if path in recent:
+            recent.remove(path)
+        recent.insert(0, path)
+        settings.setValue("projects/recent", recent[:5])
+
+    def _populate_recent_menu(self):
+        self._recent_menu.clear()
+        recent = self._recent_projects()
+        if not recent:
+            empty = self._recent_menu.addAction("(empty)")
+            empty.setEnabled(False)
+            return
+        for path in recent:
+            action = self._recent_menu.addAction(Path(path).name)
+            action.setToolTip(path)
+            action.triggered.connect(
+                lambda checked=False, p=path: self._load_project(p)
+            )
 
     def _load_settings(self):
         """Load application settings."""
