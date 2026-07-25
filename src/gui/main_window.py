@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections import deque
 from typing import Optional
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from PySide6.QtGui import QAction, QIcon, QKeySequence, QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QDockWidget, QLabel, QPushButton, QToolBar, QStatusBar,
-    QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar
+    QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar, QStyle
 )
 
 from .adapters import QtCANCore, QtDBCManager, QtLogManager, QtFilterManager
@@ -48,6 +49,10 @@ class MainWindow(QMainWindow):
         self._live_timer = QTimer(self)
         self._live_timer.timeout.connect(self._on_live_batch)
         self._live_timer.start(50)
+
+        # Bus load estimation (GUI-side): (monotonic_time, approx_bits)
+        self._load_samples = deque()
+        self._current_bitrate: Optional[int] = None
 
         # UI Components
         self._trace_view = TraceView(self)
@@ -189,6 +194,14 @@ class MainWindow(QMainWindow):
         self._opengl_action.toggled.connect(self._on_opengl_toggled)
         view_menu.addAction(self._opengl_action)
 
+        self._dark_theme_action = QAction("&Dark Theme", self)
+        self._dark_theme_action.setCheckable(True)
+        self._dark_theme_action.setChecked(
+            QSettings().value("ui/darkTheme", True, type=bool)
+        )
+        self._dark_theme_action.toggled.connect(self._on_dark_theme_toggled)
+        view_menu.addAction(self._dark_theme_action)
+
         # Tools menu
         tools_menu = menubar.addMenu("&Tools")
 
@@ -214,47 +227,55 @@ class MainWindow(QMainWindow):
         """Setup tool bar."""
         toolbar = QToolBar("Main Toolbar")
         toolbar.setObjectName("mainToolBar")
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(toolbar)
+        style = self.style()
 
-        self._connect_btn = QPushButton("🔌 Connect")
+        self._connect_btn = QAction(
+            style.standardIcon(QStyle.SP_DriveNetIcon), "Connect", self)
         self._connect_btn.setToolTip("Connect to CAN bus (Ctrl+K)")
         self._connect_btn.setCheckable(True)
-        self._connect_btn.clicked.connect(self._on_connect_toggle)
-        toolbar.addWidget(self._connect_btn)
+        self._connect_btn.triggered.connect(self._on_connect_toggle)
+        toolbar.addAction(self._connect_btn)
 
-        self._disconnect_btn = QPushButton("🔌 Disconnect")
+        self._disconnect_btn = QAction(
+            style.standardIcon(QStyle.SP_DialogCloseButton), "Disconnect", self)
         self._disconnect_btn.setToolTip("Disconnect from CAN bus")
-        self._disconnect_btn.clicked.connect(self._on_disconnect)
+        self._disconnect_btn.triggered.connect(self._on_disconnect)
         self._disconnect_btn.setEnabled(False)
-        toolbar.addWidget(self._disconnect_btn)
+        toolbar.addAction(self._disconnect_btn)
 
         toolbar.addSeparator()
 
-        self._record_btn = QPushButton("🔴 Record")
+        self._record_btn = QAction(
+            style.standardIcon(QStyle.SP_DialogSaveButton), "Record", self)
         self._record_btn.setToolTip("Start recording (Ctrl+R)")
         self._record_btn.setCheckable(True)
-        self._record_btn.clicked.connect(self._on_record_toggle)
-        toolbar.addWidget(self._record_btn)
+        self._record_btn.triggered.connect(self._on_record_toggle)
+        toolbar.addAction(self._record_btn)
 
         toolbar.addSeparator()
 
-        self._play_btn = QPushButton("▶ Play")
+        self._play_btn = QAction(
+            style.standardIcon(QStyle.SP_MediaPlay), "Play", self)
         self._play_btn.setToolTip("Playback log file (Ctrl+P)")
-        self._play_btn.clicked.connect(self._on_load_playback)
-        toolbar.addWidget(self._play_btn)
+        self._play_btn.triggered.connect(self._on_load_playback)
+        toolbar.addAction(self._play_btn)
 
-        self._stop_play_btn = QPushButton("⏹ Stop")
+        self._stop_play_btn = QAction(
+            style.standardIcon(QStyle.SP_MediaStop), "Stop", self)
         self._stop_play_btn.setToolTip("Stop playback")
-        self._stop_play_btn.clicked.connect(self._on_stop_playback)
+        self._stop_play_btn.triggered.connect(self._on_stop_playback)
         self._stop_play_btn.setEnabled(False)
-        toolbar.addWidget(self._stop_play_btn)
+        toolbar.addAction(self._stop_play_btn)
 
         toolbar.addSeparator()
 
-        clear_btn = QPushButton("🗑 Clear")
-        clear_btn.setToolTip("Clear trace view")
-        clear_btn.clicked.connect(self._trace_view.clear)
-        toolbar.addWidget(clear_btn)
+        clear_action = QAction(
+            style.standardIcon(QStyle.SP_TrashIcon), "Clear", self)
+        clear_action.setToolTip("Clear trace view")
+        clear_action.triggered.connect(self._trace_view.clear)
+        toolbar.addAction(clear_action)
 
     def _setup_statusbar(self):
         """Setup status bar."""
@@ -279,6 +300,11 @@ class MainWindow(QMainWindow):
 
         self._tx_label = QLabel("TX: 0")
         self._statusbar.addWidget(self._tx_label)
+
+        self._statusbar.addWidget(QLabel(" | "))
+
+        self._load_label = QLabel("Load: -")
+        self._statusbar.addWidget(self._load_label)
 
         self._statusbar.addWidget(QLabel(" | "))
 
@@ -358,6 +384,11 @@ class MainWindow(QMainWindow):
         if self._log_manager.is_recording():
             self._log_manager.write_message(msg)
 
+        # Bus-load accounting: ~47+8*dlc bits per classical frame (incl.
+        # stuff/IFS approximation), slightly more for CAN FD
+        overhead = 67 if msg.is_fd else 47
+        self._load_samples.append((time.monotonic(), overhead + 8 * msg.dlc))
+
         return True
 
     def _on_message_received(self, msg: CANMessage):
@@ -384,14 +415,14 @@ class MainWindow(QMainWindow):
             self._conn_status.setText("Connected")
             self._conn_status.setStyleSheet("color: green; font-weight: bold;")
             self._connect_btn.setChecked(True)
-            self._connect_btn.setText("🔌 Connected")
+            self._connect_btn.setText("Connected")
             self._connect_btn.setEnabled(False)
             self._disconnect_btn.setEnabled(True)
         elif state == ConnectionState.DISCONNECTED:
             self._conn_status.setText("Disconnected")
             self._conn_status.setStyleSheet("color: red; font-weight: bold;")
             self._connect_btn.setChecked(False)
-            self._connect_btn.setText("🔌 Connect")
+            self._connect_btn.setText("Connect")
             self._connect_btn.setEnabled(True)
             self._disconnect_btn.setEnabled(False)
             self._bitrate_label.setText("-")
@@ -399,7 +430,7 @@ class MainWindow(QMainWindow):
             self._conn_status.setText("Error")
             self._conn_status.setStyleSheet("color: orange; font-weight: bold;")
             self._connect_btn.setChecked(False)
-            self._connect_btn.setText("🔌 Connect")
+            self._connect_btn.setText("Connect")
             self._connect_btn.setEnabled(True)
 
     def _on_stats_updated(self, rx_count: int, tx_count: int):
@@ -432,6 +463,7 @@ class MainWindow(QMainWindow):
         )
 
         if success:
+            self._current_bitrate = settings['bitrate']
             self._bitrate_label.setText(f"{settings['bitrate'] // 1000} kbps")
             if settings['fd']:
                 self._bitrate_label.setText(
@@ -443,6 +475,7 @@ class MainWindow(QMainWindow):
     def _on_disconnect(self):
         self._can_core.disconnect()
         self._connect_btn.setChecked(False)
+        self._current_bitrate = None
 
     def _on_load_dbc(self):
         filepath, _ = QFileDialog.getOpenFileName(
@@ -477,14 +510,14 @@ class MainWindow(QMainWindow):
             self._on_stop_recording()
 
     def _on_recording_started(self, filepath: str):
-        self._rec_label.setText(f"🔴 Recording: {Path(filepath).name}")
+        self._rec_label.setText(f"● REC: {Path(filepath).name}")
         self._record_btn.setChecked(True)
-        self._record_btn.setText("🔴 Recording")
+        self._record_btn.setText("Recording")
 
     def _on_recording_stopped(self):
         self._rec_label.setText("")
         self._record_btn.setChecked(False)
-        self._record_btn.setText("🔴 Record")
+        self._record_btn.setText("Record")
 
     def _on_load_playback(self):
         filepath, _ = QFileDialog.getOpenFileName(
@@ -561,6 +594,13 @@ class MainWindow(QMainWindow):
             f"OpenGL acceleration {'enabled' if checked else 'disabled'} — takes effect after restart",
             5000,
         )
+
+    def _on_dark_theme_toggled(self, checked: bool):
+        from .theme import apply_theme, apply_plot_theme
+        QSettings().setValue("ui/darkTheme", checked)
+        apply_theme(QApplication.instance(), checked)
+        apply_plot_theme(self._graphic_view._plot_widget,
+                         self._graphic_view._lanes, checked)
 
     def _on_send_from_trace(self, msg: CANMessage):
         """Send a message from trace view context menu."""
@@ -645,6 +685,21 @@ class MainWindow(QMainWindow):
             self._rx_label.setText(f"RX: {rx}")
             self._tx_label.setText(f"TX: {tx}")
 
+        # Bus load over a sliding 1 s window
+        now = time.monotonic()
+        while self._load_samples and now - self._load_samples[0][0] > 1.0:
+            self._load_samples.popleft()
+        if not self._load_samples:
+            self._load_label.setText("Load: -")
+            return
+        bits = sum(b for _, b in self._load_samples)
+        rate = len(self._load_samples)
+        if self._current_bitrate:
+            pct = bits / self._current_bitrate * 100.0
+            self._load_label.setText(f"Load: {pct:.0f}% | {rate} msg/s")
+        else:
+            self._load_label.setText(f"{rate} msg/s")
+
     def _on_about(self):
         QMessageBox.about(self, "About CANalyzer",
             "<h2>CANalyzer v0.1.0</h2>"
@@ -653,11 +708,13 @@ class MainWindow(QMainWindow):
             "<ul>"
             "<li>Real-time CAN message monitoring</li>"
             "<li>DBC file parsing and signal decoding</li>"
+            "<li>CANoe-style Graphic view: overlay/stacked lanes, measurement "
+            "cursors, discrete step rendering, PNG/CSV export</li>"
             "<li>ASC log recording and playback</li>"
             "<li>Multi-interface support (SocketCAN, PCAN, Kvaser, etc.)</li>"
             "<li>DBC signal extraction to CSV</li>"
             "</ul>"
-            "<p>Built with Python, PySide6, python-can, and cantools.</p>"
+            "<p>Built with Python, PySide6, pyqtgraph, python-can, and cantools.</p>"
         )
 
     def _load_settings(self):

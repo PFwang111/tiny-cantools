@@ -182,49 +182,53 @@ class GraphicView(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(4)
 
-        self._pause_btn = QPushButton("⏸ Pause")
+        self._pause_btn = QPushButton("⏸")
+        self._pause_btn.setToolTip("Pause data acquisition")
         self._pause_btn.setCheckable(True)
         self._pause_btn.toggled.connect(self._on_pause_toggle)
         toolbar.addWidget(self._pause_btn)
 
-        self._clear_btn = QPushButton("🗑 Clear")
+        self._clear_btn = QPushButton("🗑")
+        self._clear_btn.setToolTip("Clear all plotted data")
         self._clear_btn.clicked.connect(self.clear_data)
         toolbar.addWidget(self._clear_btn)
 
-        self._follow_btn = QPushButton("📍 Follow")
+        self._follow_btn = QPushButton("📍")
+        self._follow_btn.setToolTip("Follow latest data (auto-scroll)")
         self._follow_btn.setCheckable(True)
         self._follow_btn.setChecked(True)
         self._follow_btn.toggled.connect(self._on_follow_toggle)
         toolbar.addWidget(self._follow_btn)
 
-        self._zoom_btn = QPushButton("🔍 Zoom")
+        self._zoom_btn = QPushButton("🔍")
         self._zoom_btn.setCheckable(True)
         self._zoom_btn.setToolTip("Drag a rectangle to zoom (uncheck to pan)")
         self._zoom_btn.toggled.connect(self._on_zoom_toggle)
         toolbar.addWidget(self._zoom_btn)
 
-        self._measure_btn = QPushButton("📐 Measure")
+        self._measure_btn = QPushButton("📐")
         self._measure_btn.setCheckable(True)
         self._measure_btn.setToolTip("Dual measurement cursors (Δt / Δy)")
         self._measure_btn.toggled.connect(self._on_measure_toggle)
         toolbar.addWidget(self._measure_btn)
 
-        self._fit_btn = QPushButton("⤢ Fit All")
+        self._fit_btn = QPushButton("⤢")
+        self._fit_btn.setToolTip("Fit all data into view")
         self._fit_btn.clicked.connect(self._on_fit_all)
         toolbar.addWidget(self._fit_btn)
 
-        self._lanes_btn = QPushButton("▦ Lanes")
+        self._lanes_btn = QPushButton("▦")
         self._lanes_btn.setCheckable(True)
         self._lanes_btn.setToolTip("Stacked per-signal lanes (CANoe style)")
         self._lanes_btn.toggled.connect(self._on_lanes_toggle)
         toolbar.addWidget(self._lanes_btn)
 
-        self._export_png_btn = QPushButton("📷 PNG")
+        self._export_png_btn = QPushButton("📷")
         self._export_png_btn.setToolTip("Export plot as PNG image")
         self._export_png_btn.clicked.connect(self.export_image)
         toolbar.addWidget(self._export_png_btn)
 
-        self._export_csv_btn = QPushButton("📄 CSV")
+        self._export_csv_btn = QPushButton("📄")
         self._export_csv_btn.setToolTip("Export plotted data as CSV")
         self._export_csv_btn.clicked.connect(self.export_csv)
         toolbar.addWidget(self._export_csv_btn)
@@ -690,7 +694,7 @@ class GraphicView(QWidget):
 
     def _on_pause_toggle(self, checked: bool):
         self._paused = checked
-        self._pause_btn.setText("▶ Resume" if checked else "⏸ Pause")
+        self._pause_btn.setText("▶" if checked else "⏸")
 
     def _on_follow_toggle(self, checked: bool):
         self._follow_mode = checked

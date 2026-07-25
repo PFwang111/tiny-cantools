@@ -53,6 +53,11 @@ def main():
     if use_opengl:
         logger.info("PyQtGraph OpenGL acceleration enabled")
 
+    # Theme (dark by default) — sets stylesheet + pyqtgraph colors before
+    # any widgets are created.
+    from .gui.theme import apply_theme
+    apply_theme(app, settings.value("ui/darkTheme", True, type=bool))
+
     # Set default font
     font = QFont("Segoe UI", 9)
     app.setFont(font)

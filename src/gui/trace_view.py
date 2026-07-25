@@ -121,16 +121,17 @@ class TraceTableModel(QAbstractTableModel):
 
         elif role == Qt.ForegroundRole:
             if msg.is_error_frame:
-                return QBrush(QColor(255, 0, 0))
+                return QBrush(QColor(255, 90, 90))
             if msg.direction == Direction.TX:
-                return QBrush(QColor(0, 0, 255))
-            return QBrush(QColor(0, 0, 0))
+                return QBrush(QColor(100, 160, 255))
+            return None  # palette default — readable on both themes
 
         elif role == Qt.BackgroundRole:
+            from .theme import is_dark
             if msg.is_error_frame:
-                return QBrush(QColor(255, 200, 200))
+                return QBrush(QColor(120, 40, 40) if is_dark() else QColor(255, 200, 200))
             if msg.is_fd:
-                return QBrush(QColor(255, 255, 220))
+                return QBrush(QColor(80, 80, 45) if is_dark() else QColor(255, 255, 220))
             return None
 
         elif role == Qt.FontRole:
