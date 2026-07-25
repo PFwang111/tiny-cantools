@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, Signal, QModelIndex, QMimeData
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QDrag
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTreeView, QLineEdit, QHBoxLayout,
-    QPushButton, QLabel, QMenu, QMessageBox, QAbstractItemView
+    QPushButton, QLabel, QMenu, QMessageBox, QAbstractItemView, QStyle
 )
 
 from ..core.dbc_manager import DBCManager
@@ -67,11 +67,11 @@ class DBCBrowser(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(4)
 
-        self._load_btn = QPushButton("📂 Load DBC")
+        self._load_btn = QPushButton(self.style().standardIcon(QStyle.SP_DialogOpenButton), "Load DBC")
         self._load_btn.clicked.connect(self._load_dbc)
         toolbar.addWidget(self._load_btn)
 
-        self._unload_btn = QPushButton("🗑 Unload")
+        self._unload_btn = QPushButton(self.style().standardIcon(QStyle.SP_TrashIcon), "Unload")
         self._unload_btn.clicked.connect(self._unload_selected)
         toolbar.addWidget(self._unload_btn)
 
@@ -269,14 +269,14 @@ class DBCBrowser(QWidget):
         parts = str(data).split(':')
 
         if len(parts) == 3:  # Signal
-            plot_action = menu.addAction("📈 Plot signal")
+            plot_action = menu.addAction("Plot signal")
             selected = self.get_selected_signals()
             plot_multi_action = None
             if len(selected) > 1:
                 plot_multi_action = menu.addAction(
-                    f"📈 Plot {len(selected)} selected signals"
+                    f"Plot {len(selected)} selected signals"
                 )
-            send_action = menu.addAction("📤 Send signal")
+            send_action = menu.addAction("Send signal")
             action = menu.exec(self._tree.viewport().mapToGlobal(pos))
             if action == plot_action:
                 self.signal_dragged.emit(parts[0], parts[1], parts[2])
@@ -285,7 +285,7 @@ class DBCBrowser(QWidget):
             elif action == send_action:
                 self._send_signal(parts[0], parts[1], parts[2])
         elif len(parts) == 2:  # Message
-            send_action = menu.addAction("📤 Send message")
+            send_action = menu.addAction("Send message")
             action = menu.exec(self._tree.viewport().mapToGlobal(pos))
             if action == send_action:
                 self._send_message(parts[0], parts[1])

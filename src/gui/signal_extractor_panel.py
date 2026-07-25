@@ -186,12 +186,12 @@ class SignalExtractorPanel(QWidget):
         self._progress.setTextVisible(True)
         action_layout.addWidget(self._progress, stretch=1)
 
-        self._extract_btn = QPushButton("▶ Extract to CSV")
+        self._extract_btn = QPushButton("Extract to CSV")
         self._extract_btn.setToolTip("Start signal extraction")
         self._extract_btn.clicked.connect(self._start_extraction)
         action_layout.addWidget(self._extract_btn)
 
-        self._cancel_btn = QPushButton("⏹ Cancel")
+        self._cancel_btn = QPushButton("Cancel")
         self._cancel_btn.setToolTip("Cancel ongoing extraction")
         self._cancel_btn.clicked.connect(self._cancel_extraction)
         self._cancel_btn.setEnabled(False)

@@ -75,7 +75,7 @@ class SendPanel(QWidget):
         # Send buttons
         btn_layout = QHBoxLayout()
 
-        self._send_once_btn = QPushButton("📤 Send Once")
+        self._send_once_btn = QPushButton("Send Once")
         self._send_once_btn.clicked.connect(self._send_once)
         btn_layout.addWidget(self._send_once_btn)
 
@@ -188,7 +188,7 @@ class SendPanel(QWidget):
         """Toggle cyclic sending."""
         if checked:
             self._send_once_btn.setEnabled(False)
-            self._send_cyclic_btn.setText("⏹ Stop Cyclic")
+            self._send_cyclic_btn.setText("Stop Cyclic")
         else:
             self._send_once_btn.setEnabled(True)
             self._send_cyclic_btn.setText("🔁 Send Cyclic")

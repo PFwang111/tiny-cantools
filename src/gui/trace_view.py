@@ -10,7 +10,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QBrush, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTableView, QHeaderView, QAbstractItemView,
-    QLabel, QHBoxLayout, QLineEdit, QPushButton, QComboBox, QMenu, QMessageBox
+    QLabel, QHBoxLayout, QLineEdit, QPushButton, QComboBox, QMenu, QMessageBox,
+    QStyle
 )
 
 from ..core.message import CANMessage, Direction
@@ -231,12 +232,12 @@ class TraceView(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(4)
 
-        self._pause_btn = QPushButton("⏸ Pause")
+        self._pause_btn = QPushButton(self.style().standardIcon(QStyle.SP_MediaPause), "Pause")
         self._pause_btn.setCheckable(True)
         self._pause_btn.toggled.connect(self._on_pause_toggle)
         toolbar.addWidget(self._pause_btn)
 
-        self._clear_btn = QPushButton("🗑 Clear")
+        self._clear_btn = QPushButton(self.style().standardIcon(QStyle.SP_TrashIcon), "Clear")
         self._clear_btn.clicked.connect(self.clear)
         toolbar.addWidget(self._clear_btn)
 
@@ -313,7 +314,7 @@ class TraceView(QWidget):
 
     def _on_pause_toggle(self, checked: bool):
         self._paused = checked
-        self._pause_btn.setText("▶ Resume" if checked else "⏸ Pause")
+        self._pause_btn.setText("Resume" if checked else "Pause")
 
     def _auto_scroll(self):
         if not self._paused and self._model.rowCount() > 0:

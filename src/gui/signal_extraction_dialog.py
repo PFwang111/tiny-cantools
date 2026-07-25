@@ -226,7 +226,7 @@ class SignalExtractionDialog(QDialog):
         # === Buttons ===
         btn_bar = QHBoxLayout()
         btn_bar.addStretch()
-        self._extract_btn = QPushButton("▶ Extract")
+        self._extract_btn = QPushButton("Extract")
         self._extract_btn.setDefault(True)
         self._extract_btn.clicked.connect(self._on_extract)
         btn_bar.addWidget(self._extract_btn)
