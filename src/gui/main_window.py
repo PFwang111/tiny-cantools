@@ -175,6 +175,16 @@ class MainWindow(QMainWindow):
         clear_trace_action.triggered.connect(self._trace_view.clear)
         view_menu.addAction(clear_trace_action)
 
+        view_menu.addSeparator()
+
+        self._opengl_action = QAction("OpenGL &Acceleration (restart required)", self)
+        self._opengl_action.setCheckable(True)
+        self._opengl_action.setChecked(
+            QSettings().value("graphic/useOpenGL", False, type=bool)
+        )
+        self._opengl_action.toggled.connect(self._on_opengl_toggled)
+        view_menu.addAction(self._opengl_action)
+
         # Tools menu
         tools_menu = menubar.addMenu("&Tools")
 
@@ -538,6 +548,13 @@ class MainWindow(QMainWindow):
     def _on_dbc_unloaded(self, name: str):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
         self._signal_extractor_panel.on_dbc_unloaded()
+
+    def _on_opengl_toggled(self, checked: bool):
+        QSettings().setValue("graphic/useOpenGL", checked)
+        self._statusbar.showMessage(
+            f"OpenGL acceleration {'enabled' if checked else 'disabled'} — takes effect after restart",
+            5000,
+        )
 
     def _on_send_from_trace(self, msg: CANMessage):
         """Send a message from trace view context menu."""

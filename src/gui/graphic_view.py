@@ -28,7 +28,7 @@ from ..core.message import CANMessage
 from .dbc_browser import SIGNALS_MIME_TYPE
 from .widgets.plot_sidebar import PlotSidebar
 from .widgets.crosshair import Crosshair
-from .widgets.lane_plot import LanePlotWidget
+from .widgets.lane_plot import LanePlotWidget, apply_curve_opts
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +354,7 @@ class GraphicView(QWidget):
             # CANoe-style: value holds until the next sample arrives
             plot_kwargs["stepMode"] = "right"
         plot_item.plot_data_item = self._plot_widget.plot(**plot_kwargs)
+        apply_curve_opts(plot_item.plot_data_item)
 
         # Lanes mode curve (data is shared; curves just render the buffers)
         plot_item.lane_curve = self._lanes.add_signal(plot_item)
@@ -539,7 +540,7 @@ class GraphicView(QWidget):
                 t, v = plot_item.get_data()
                 mask = t >= min_time
                 if mask.any():
-                    curve.setData(t[mask], v[mask])
+                    curve.setData(t[mask], v[mask], skipFiniteCheck=True)
             self._set_x_range(min_time, max_time + 0.5)
         else:
             # Free pan/zoom (incl. Fit All): upload full buffers so data
@@ -549,7 +550,7 @@ class GraphicView(QWidget):
                 if not plot_item.timestamps or curve is None:
                     continue
                 t, v = plot_item.get_data()
-                curve.setData(t, v)
+                curve.setData(t, v, skipFiniteCheck=True)
 
         if self._lanes_active:
             self._update_lane_y_ranges()
@@ -660,7 +661,7 @@ class GraphicView(QWidget):
             curve = self._active_curve(plot_item)
             if plot_item.timestamps and curve is not None:
                 t, v = plot_item.get_data()
-                curve.setData(t, v)
+                curve.setData(t, v, skipFiniteCheck=True)
 
         if self._follow_mode and self._last_timestamp is not None:
             min_time = max(0.0, self._last_timestamp - self._time_window)

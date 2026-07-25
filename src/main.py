@@ -42,6 +42,17 @@ def main():
     app.setApplicationVersion("0.1.0")
     app.setOrganizationName("CANalyzer")
 
+    # PyQtGraph startup config (must run before plot widgets are created).
+    # OpenGL is opt-in via View menu (requires restart); off by default
+    # because of driver-specific rendering artifacts.
+    import pyqtgraph as pg
+    from PySide6.QtCore import QSettings
+    settings = QSettings()
+    use_opengl = settings.value("graphic/useOpenGL", False, type=bool)
+    pg.setConfigOptions(antialias=True, useOpenGL=use_opengl)
+    if use_opengl:
+        logger.info("PyQtGraph OpenGL acceleration enabled")
+
     # Set default font
     font = QFont("Segoe UI", 9)
     app.setFont(font)

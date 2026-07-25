@@ -18,6 +18,17 @@ logger = logging.getLogger(__name__)
 MIN_LANE_HEIGHT = 80
 
 
+def apply_curve_opts(curve):
+    """Apply performance options to a PlotDataItem.
+
+    Peak downsampling preserves spikes (right for CAN signals); clipToView
+    avoids rendering offscreen points. Uses explicit setters — passing these
+    as plot() kwargs is unreliable across pyqtgraph versions.
+    """
+    curve.setClipToView(True)
+    curve.setDownsampling(auto=True, method="peak")
+
+
 class EnumAxisItem(pg.AxisItem):
     """Left axis that renders enum value-table strings for integer ticks."""
 
@@ -91,6 +102,7 @@ class LanePlotWidget(pg.GraphicsLayoutWidget):
         if item.is_discrete:
             plot_kwargs["stepMode"] = "right"
         curve = plot.plot(**plot_kwargs)
+        apply_curve_opts(curve)
 
         # Crosshair line for this lane (coordinated by set_cursor_x)
         vline = pg.InfiniteLine(angle=90, movable=False,
