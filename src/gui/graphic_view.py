@@ -29,6 +29,7 @@ from .dbc_browser import SIGNALS_MIME_TYPE
 from .widgets.plot_sidebar import PlotSidebar
 from .widgets.crosshair import Crosshair
 from .widgets.lane_plot import LanePlotWidget, apply_curve_opts
+from .widgets.measure_cursors import MeasureCursors
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,7 @@ class GraphicView(QWidget):
         self._last_timestamp: Optional[float] = None
         self._stats_tick = False
         self._last_readout = 0.0
+        self._measure: Optional[MeasureCursors] = None
         self._setup_ui()
 
     # ------------------------------------------------------------------ UI
@@ -200,6 +202,12 @@ class GraphicView(QWidget):
         self._zoom_btn.setToolTip("Drag a rectangle to zoom (uncheck to pan)")
         self._zoom_btn.toggled.connect(self._on_zoom_toggle)
         toolbar.addWidget(self._zoom_btn)
+
+        self._measure_btn = QPushButton("📐 Measure")
+        self._measure_btn.setCheckable(True)
+        self._measure_btn.setToolTip("Dual measurement cursors (Δt / Δy)")
+        self._measure_btn.toggled.connect(self._on_measure_toggle)
+        toolbar.addWidget(self._measure_btn)
 
         self._fit_btn = QPushButton("⤢ Fit All")
         self._fit_btn.clicked.connect(self._on_fit_all)
@@ -612,6 +620,8 @@ class GraphicView(QWidget):
 
     def _on_cursor_move(self, x: float):
         """Update the per-signal readout for the cursor position (≤10 Hz)."""
+        if self._measure is not None and self._measure.enabled:
+            return  # measurement readout owns the label while active
         import time as _time
         now = _time.monotonic()
         if now - self._last_readout < 0.1:
@@ -626,6 +636,46 @@ class GraphicView(QWidget):
             if value is None:
                 continue
             text = f"{name}: {value:.3f}"
+            if plot_item.unit:
+                text += f" {plot_item.unit}"
+            parts.append(text)
+        self._readout_label.setText("   |   ".join(parts))
+
+    # --------------------------------------------------------- measurement
+
+    def _on_measure_toggle(self, checked: bool):
+        if self._measure is None:
+            self._measure = MeasureCursors(
+                self._plot_widget, on_change=self._on_measure_changed
+            )
+        self._measure.set_enabled(checked)
+        self._lanes.set_measure_visible(checked)
+        if checked:
+            x1, x2 = self._measure.positions()
+            self._lanes.set_measure_positions(x1, x2)
+            self._on_measure_changed()
+        else:
+            self._readout_label.setText("")
+
+    def _on_measure_changed(self):
+        """Update lanes mirror + Δt/Δy readout when cursors move."""
+        if self._measure is None or not self._measure.enabled:
+            return
+        x1, x2 = self._measure.positions()
+        if self._lanes_active:
+            self._lanes.set_measure_positions(x1, x2)
+
+        dt = x2 - x1
+        parts = [f"Δt = {dt:.3f} s"]
+        for name, plot_item in self._plots.items():
+            if not plot_item.visible:
+                continue
+            v1 = plot_item.value_at(x1)
+            v2 = plot_item.value_at(x2)
+            if v1 is None or v2 is None:
+                continue
+            short = name.rsplit(".", 1)[-1]
+            text = f"{short} Δ = {v2 - v1:+.3f}"
             if plot_item.unit:
                 text += f" {plot_item.unit}"
             parts.append(text)

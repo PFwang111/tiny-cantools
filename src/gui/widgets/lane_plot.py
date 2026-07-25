@@ -56,8 +56,9 @@ class LanePlotWidget(pg.GraphicsLayoutWidget):
         """
         super().__init__(parent)
         self._time_axis_factory = time_axis_factory
-        self._lanes: Dict[str, dict] = {}   # name -> {plot, curve, vline}
+        self._lanes: Dict[str, dict] = {}   # name -> {plot, curve, vline, m1, m2}
         self._order: List[str] = []
+        self._measure_visible = False
         self.ci.layout.setContentsMargins(0, 0, 0, 0)
         self.ci.layout.setSpacing(0)
 
@@ -112,7 +113,20 @@ class LanePlotWidget(pg.GraphicsLayoutWidget):
         vline.setVisible(False)
         plot.addItem(vline, ignoreBounds=True)
 
-        self._lanes[name] = {"plot": plot, "curve": curve, "vline": vline}
+        # Measurement line pair for this lane (mirrored from overlay cursors)
+        m1 = pg.InfiniteLine(angle=90, movable=False,
+                             pen=pg.mkPen(color=(255, 200, 60, 220),
+                                          width=1, style=Qt.DashLine))
+        m2 = pg.InfiniteLine(angle=90, movable=False,
+                             pen=pg.mkPen(color=(60, 220, 255, 220),
+                                          width=1, style=Qt.DashLine))
+        for line in (m1, m2):
+            line.setZValue(110)
+            line.setVisible(self._measure_visible)
+            plot.addItem(line, ignoreBounds=True)
+
+        self._lanes[name] = {"plot": plot, "curve": curve, "vline": vline,
+                             "m1": m1, "m2": m2}
         self._order.append(name)
         self._relayout()
         return curve
@@ -195,3 +209,17 @@ class LanePlotWidget(pg.GraphicsLayoutWidget):
             else:
                 vline.setVisible(True)
                 vline.setPos(x)
+
+    # --------------------------------------------------------- measurement
+
+    def set_measure_visible(self, visible: bool):
+        self._measure_visible = visible
+        for lane in self._lanes.values():
+            lane["m1"].setVisible(visible)
+            lane["m2"].setVisible(visible)
+
+    def set_measure_positions(self, x1: float, x2: float):
+        """Mirror the overlay measurement cursors across all lanes."""
+        for lane in self._lanes.values():
+            lane["m1"].setPos(x1)
+            lane["m2"].setPos(x2)
