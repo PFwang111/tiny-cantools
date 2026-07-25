@@ -93,10 +93,6 @@ class TraceTableModel(QAbstractTableModel):
 
         if role == Qt.DisplayRole:
             if col == 0:
-                # Playback messages carry the original wall-clock time in
-                # absolute_timestamp; show relative + absolute then.
-                if msg.absolute_timestamp is not None:
-                    return f"{msg.timestamp:.6f} ({msg.absolute_timestamp:.3f})"
                 return f"{msg.timestamp:.6f}"
             elif col == 1:
                 return str(msg.channel + 1)
@@ -114,6 +110,11 @@ class TraceTableModel(QAbstractTableModel):
                 return f"{msg.cycle_time:.1f}" if msg.cycle_time else "-"
             elif col == 8:
                 return str(msg.count)
+
+        elif role == Qt.ToolTipRole:
+            if col == 0 and msg.absolute_timestamp is not None:
+                return f"Absolute: {msg.absolute_timestamp:.6f}"
+            return None
 
         elif role == Qt.TextAlignmentRole:
             if col in [0, 1, 5, 7, 8]:

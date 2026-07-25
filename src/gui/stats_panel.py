@@ -101,12 +101,14 @@ class StatsPanel(QWidget):
             self._error_total += 1
 
         # Cycle from message timestamps (monotonic per ID in both live and
-        # playback domains), not from processing time
+        # playback domains), not from processing time. Also stamp the trace
+        # column so it fills for playback too (CANCore only does live).
         if entry.last_ts is not None:
             dt = msg.timestamp - entry.last_ts
             if dt > 0:
                 entry.cycle_sum += dt
                 entry.cycle_n += 1
+                msg.cycle_time = dt * 1000.0
         entry.last_ts = msg.timestamp
 
     def reset(self):
