@@ -29,6 +29,8 @@ from .signal_extractor_panel import SignalExtractorPanel
 from .widgets.timeline_widget import TimelineWidget
 from .watch_panel import WatchPanel
 from .stats_panel import StatsPanel
+from .script_panel import ScriptPanel
+from ..core.script_engine import ScriptEngine
 
 logger = logging.getLogger(__name__)
 
@@ -247,11 +249,22 @@ class MainWindow(QMainWindow):
         stats_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, stats_dock)
 
-        # Tabify Send, Test, Signal Extractor, Watch and Stats docks on right
+        # User Scripts dock (SCR-001)
+        self._script_engine = ScriptEngine(dbc_manager=self._dbc_manager)
+        self._script_engine.on("send_requested", self._on_script_send)
+        self._script_panel = ScriptPanel(self._script_engine, self)
+        script_dock = QDockWidget("Scripts", self)
+        script_dock.setObjectName("scriptsDock")
+        script_dock.setWidget(self._script_panel)
+        script_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, script_dock)
+
+        # Tabify Send, Test, Signal Extractor, Watch, Stats and Scripts
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
         self.tabifyDockWidget(extractor_dock, watch_dock)
         self.tabifyDockWidget(watch_dock, stats_dock)
+        self.tabifyDockWidget(stats_dock, script_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -581,6 +594,9 @@ class MainWindow(QMainWindow):
         # Bus statistics count all decoded traffic (pre-filter)
         self._stats_panel.process_message(msg)
 
+        # Route to user scripts (SCR-001, pre-filter so scripts see everything)
+        self._script_engine.process_message(msg)
+
         # Apply filter
         if not self._filter_manager.apply_filter(msg):
             return False
@@ -876,6 +892,18 @@ class MainWindow(QMainWindow):
             self._can_core.send_message(msg)
         else:
             QMessageBox.warning(self, "Not Connected", "Please connect to CAN bus first.")
+
+    def _on_script_send(self, msg: CANMessage):
+        """Send a message queued by a user script (SCR-001)."""
+        import time as _time
+        msg.timestamp = _time.time()
+        if self._can_core.is_connected:
+            self._can_core.send_message(msg)
+            self._trace_view.add_message(msg)
+        else:
+            self._statusbar.showMessage(
+                "Script tried to send while disconnected", 3000
+            )
 
     def _signal_plot_kwargs(self, msg_name: str, sig_name: str) -> dict:
         """Build add_signal kwargs with DBC metadata (unit, discrete, range)."""
