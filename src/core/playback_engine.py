@@ -25,11 +25,14 @@ class PlaybackEngine(threading.Thread):
     """
 
     def __init__(self, messages: List[CANMessage], speed: float = 1.0, loop: bool = False,
-                 batch_interval_ms: float = 50.0):
+                 batch_interval_ms: float = 50.0, loop_count: int = 0,
+                 loop_interval: float = 0.0):
         super().__init__(daemon=True)
         self.messages = messages
         self.speed = speed
         self.loop = loop
+        self.loop_count = loop_count       # 0 = infinite (when loop=True)
+        self.loop_interval = loop_interval  # seconds to wait between loops
         self.current_index = 0
         self.running = False
         self.paused = False
@@ -73,6 +76,7 @@ class PlaybackEngine(threading.Thread):
         total = len(self.messages)
         last_progress = 0.0
         progress_emit_interval = 0.02  # Emit progress every 2%
+        loops_done = 0
 
         while self.running and not self._stop_event.is_set():
             if not self.messages:
@@ -133,6 +137,15 @@ class PlaybackEngine(threading.Thread):
             if not self.loop:
                 break
 
+            loops_done += 1
+            if self.loop_count and loops_done >= self.loop_count:
+                logger.info(f"Loop count reached ({loops_done}), stopping")
+                break
+
+            # Wait between loops (interruptible)
+            if self.loop_interval > 0:
+                self._stop_event.wait(self.loop_interval)
+
             with self._lock:
                 self.current_index = 0
 
@@ -152,6 +165,36 @@ class PlaybackEngine(threading.Thread):
     def pause(self):
         with self._lock:
             self.paused = not self.paused
+
+    def set_paused(self, paused: bool):
+        """Explicitly set pause state (PLY-002)."""
+        with self._lock:
+            self.paused = paused
+
+    def is_paused(self) -> bool:
+        with self._lock:
+            return self.paused
+
+    def step(self, count: int = 1) -> int:
+        """Push up to `count` messages while paused (PLY-002 single-step).
+
+        Returns the number of messages actually pushed.
+        """
+        with self._lock:
+            if not self.paused or not self.messages:
+                return 0
+            pushed = 0
+            total = len(self.messages)
+            while pushed < count and self.current_index < total:
+                try:
+                    self._queue.put(self.messages[self.current_index], timeout=0.01)
+                except Exception:
+                    break
+                self.current_index += 1
+                pushed += 1
+            if pushed:
+                self._emit('playback_progress', self.current_index / total)
+            return pushed
 
     def stop(self):
         self._stop_event.set()

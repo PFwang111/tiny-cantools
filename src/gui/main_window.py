@@ -11,7 +11,8 @@ from PySide6.QtGui import QAction, QIcon, QKeySequence, QFont
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QDockWidget, QLabel, QPushButton, QToolBar, QStatusBar,
-    QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar, QStyle
+    QMenuBar, QFileDialog, QMessageBox, QApplication, QProgressBar, QStyle,
+    QDialog
 )
 
 from .adapters import QtCANCore, QtDBCManager, QtLogManager, QtFilterManager
@@ -30,6 +31,57 @@ from .watch_panel import WatchPanel
 from .stats_panel import StatsPanel
 
 logger = logging.getLogger(__name__)
+
+
+class PlaybackOptionsDialog(QDialog):
+    """Playback settings: speed, loop, loop count and loop interval (PLY-003)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Playback Options")
+        from PySide6.QtWidgets import (
+            QFormLayout, QDoubleSpinBox, QSpinBox, QCheckBox, QDialogButtonBox
+        )
+        layout = QFormLayout(self)
+        settings = QSettings("CANalyzer", "CANalyzer")
+
+        self._speed = QDoubleSpinBox()
+        self._speed.setRange(0.1, 100.0)
+        self._speed.setSingleStep(0.5)
+        self._speed.setValue(settings.value("playback/speed", 1.0, type=float))
+        layout.addRow("Speed (x):", self._speed)
+
+        self._loop = QCheckBox("Loop playback")
+        self._loop.setChecked(settings.value("playback/loop", False, type=bool))
+        layout.addRow(self._loop)
+
+        self._loop_count = QSpinBox()
+        self._loop_count.setRange(0, 9999)
+        self._loop_count.setSpecialValueText("Infinite")
+        self._loop_count.setValue(settings.value("playback/loopCount", 0, type=int))
+        layout.addRow("Loop count:", self._loop_count)
+
+        self._loop_interval = QDoubleSpinBox()
+        self._loop_interval.setRange(0.0, 60.0)
+        self._loop_interval.setSingleStep(0.5)
+        self._loop_interval.setSuffix(" s")
+        self._loop_interval.setValue(
+            settings.value("playback/loopInterval", 0.0, type=float)
+        )
+        layout.addRow("Loop interval:", self._loop_interval)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def accept(self):
+        settings = QSettings("CANalyzer", "CANalyzer")
+        settings.setValue("playback/speed", self._speed.value())
+        settings.setValue("playback/loop", self._loop.isChecked())
+        settings.setValue("playback/loopCount", self._loop_count.value())
+        settings.setValue("playback/loopInterval", self._loop_interval.value())
+        super().accept()
 
 
 class MainWindow(QMainWindow):
@@ -185,6 +237,10 @@ class MainWindow(QMainWindow):
         stop_playback_action.triggered.connect(self._on_stop_playback)
         file_menu.addAction(stop_playback_action)
 
+        playback_options_action = QAction("Playback &Options...", self)
+        playback_options_action.triggered.connect(self._on_playback_options)
+        file_menu.addAction(playback_options_action)
+
         file_menu.addSeparator()
 
         open_project_action = QAction("&Open Project...", self)
@@ -316,6 +372,21 @@ class MainWindow(QMainWindow):
         self._stop_play_btn.triggered.connect(self._on_stop_playback)
         self._stop_play_btn.setEnabled(False)
         toolbar.addAction(self._stop_play_btn)
+
+        self._pause_play_btn = QAction(
+            style.standardIcon(QStyle.SP_MediaPause), "Pause", self)
+        self._pause_play_btn.setToolTip("Pause/resume playback")
+        self._pause_play_btn.setCheckable(True)
+        self._pause_play_btn.toggled.connect(self._on_playback_pause_toggle)
+        self._pause_play_btn.setEnabled(False)
+        toolbar.addAction(self._pause_play_btn)
+
+        self._step_play_btn = QAction(
+            style.standardIcon(QStyle.SP_MediaSkipForward), "Step", self)
+        self._step_play_btn.setToolTip("Single-step one frame (while paused)")
+        self._step_play_btn.triggered.connect(self._on_playback_step)
+        self._step_play_btn.setEnabled(False)
+        toolbar.addAction(self._step_play_btn)
 
         toolbar.addSeparator()
 
@@ -584,9 +655,31 @@ class MainWindow(QMainWindow):
             self, "Open Log File", "",
             "Log Files (*.asc *.blf);;ASC Files (*.asc);;BLF Files (*.blf);;All Files (*.*)"
         )
-        if filepath:
-            self._log_manager.start_playback(filepath)
-            # Playback messages are now pulled via QTimer batch (see _on_playback_batch)
+        if not filepath:
+            return
+        settings = QSettings("CANalyzer", "CANalyzer")
+        self._log_manager.start_playback(
+            filepath,
+            speed=settings.value("playback/speed", 1.0, type=float),
+            loop=settings.value("playback/loop", False, type=bool),
+            loop_count=settings.value("playback/loopCount", 0, type=int),
+            loop_interval=settings.value("playback/loopInterval", 0.0, type=float),
+        )
+        # Playback messages are now pulled via QTimer batch (see _on_playback_batch)
+
+    def _on_playback_options(self):
+        dialog = PlaybackOptionsDialog(self)
+        dialog.exec()
+
+    def _on_playback_pause_toggle(self, checked: bool):
+        self._log_manager.set_playback_paused(checked)
+        self._step_play_btn.setEnabled(checked and self._log_manager.is_playing())
+
+    def _on_playback_step(self):
+        """Single-step one frame while playback is paused (PLY-002)."""
+        stepped = self._log_manager.step_playback(1)
+        if stepped:
+            self._on_playback_batch()  # drain immediately
 
     def _on_stop_playback(self):
         self._log_manager.stop_playback()
@@ -594,6 +687,7 @@ class MainWindow(QMainWindow):
     def _on_playback_started(self):
         self._play_btn.setEnabled(False)
         self._stop_play_btn.setEnabled(True)
+        self._pause_play_btn.setEnabled(True)
         self._progress.setVisible(True)
         self._statusbar.showMessage("Playback started", 3000)
         if self._can_core.is_connected and self._graphic_view.get_plotted_signals():
@@ -639,6 +733,9 @@ class MainWindow(QMainWindow):
     def _on_playback_stopped(self):
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
+        self._pause_play_btn.setEnabled(False)
+        self._pause_play_btn.setChecked(False)
+        self._step_play_btn.setEnabled(False)
         self._progress.setVisible(False)
         self._graphic_view.end_playback_overlay()
         if hasattr(self, '_playback_timer') and self._playback_timer:
@@ -653,6 +750,9 @@ class MainWindow(QMainWindow):
         self._graphic_view.end_playback_overlay()
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
+        self._pause_play_btn.setEnabled(False)
+        self._pause_play_btn.setChecked(False)
+        self._step_play_btn.setEnabled(False)
         if hasattr(self, '_playback_timer') and self._playback_timer:
             self._playback_timer.stop()
             self._playback_timer = None

@@ -275,8 +275,13 @@ class LogManager(EventEmitter):
     def is_recording(self) -> bool:
         return self._recording
 
-    def start_playback(self, filepath: str, speed: float = 1.0, loop: bool = False) -> bool:
-        """Start playback from file."""
+    def start_playback(self, filepath: str, speed: float = 1.0, loop: bool = False,
+                       loop_count: int = 0, loop_interval: float = 0.0) -> bool:
+        """Start playback from file.
+
+        loop_count: 0 = infinite looping (when loop=True), else stop after N loops.
+        loop_interval: seconds to wait between loops.
+        """
         with self._lock:
             if self._playback_engine and self._playback_engine.is_alive():
                 return False
@@ -304,7 +309,10 @@ class LogManager(EventEmitter):
                 msg.absolute_timestamp = msg.timestamp
                 msg.timestamp = msg.timestamp - base_time
 
-        self._playback_engine = PlaybackEngine(self._messages, speed, loop)
+        self._playback_engine = PlaybackEngine(
+            self._messages, speed, loop,
+            loop_count=loop_count, loop_interval=loop_interval,
+        )
         self._playback_engine.on('playback_stopped', lambda: self.emit('playback_stopped'))
         self._playback_engine.on('playback_progress', lambda p: self.emit('playback_progress', p))
         self._playback_engine.on('playback_finished', lambda: self.emit('playback_finished'))
@@ -330,6 +338,22 @@ class LogManager(EventEmitter):
         """Pause/resume playback."""
         if self._playback_engine:
             self._playback_engine.pause()
+
+    def set_playback_paused(self, paused: bool):
+        """Explicitly set playback pause state (PLY-002)."""
+        if self._playback_engine:
+            self._playback_engine.set_paused(paused)
+
+    def is_playback_paused(self) -> bool:
+        if self._playback_engine:
+            return self._playback_engine.is_paused()
+        return False
+
+    def step_playback(self, count: int = 1) -> int:
+        """Single-step N frames while paused (PLY-002)."""
+        if self._playback_engine:
+            return self._playback_engine.step(count)
+        return 0
 
     def stop_playback(self):
         """Stop playback."""
