@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
 
         # Trace View signals
         self._trace_view.send_requested.connect(self._on_send_from_trace)
+        self._trace_view.message_double_clicked.connect(self._on_message_details)
 
         # Send Panel signals
         self._send_panel.message_send_requested.connect(self._on_send_message)
@@ -652,6 +653,12 @@ class MainWindow(QMainWindow):
             self._can_core.send_message(msg)
         else:
             QMessageBox.warning(self, "Not Connected", "Please connect to CAN bus first.")
+
+    def _on_message_details(self, msg: CANMessage):
+        """Open the bit-level message detail dialog (non-modal)."""
+        from .message_detail_dialog import MessageDetailDialog
+        dialog = MessageDetailDialog(msg, self)
+        dialog.show()
 
     def _on_send_message(self, msg: CANMessage):
         """Send a message from send panel."""
