@@ -545,9 +545,14 @@ class MainWindow(QMainWindow):
         self._stop_play_btn.setEnabled(True)
         self._progress.setVisible(True)
         self._statusbar.showMessage("Playback started", 3000)
-        # Playback timestamps are 0-based relative; re-base the plot so old
-        # live data doesn't mix with the playback time domain.
-        self._graphic_view.clear_data()
+        if self._can_core.is_connected and self._graphic_view.get_plotted_signals():
+            # Online overlay (PLY-006): keep live data; playback renders as
+            # dimmed shadow curves on the shared relative-time axis.
+            self._graphic_view.begin_playback_overlay()
+        else:
+            # Playback timestamps are 0-based relative; re-base the plot so
+            # old data doesn't mix with the playback time domain.
+            self._graphic_view.clear_data()
         # Populate the timeline with the loaded log
         log_messages = getattr(self._log_manager._core, "_messages", [])
         if log_messages:
@@ -573,15 +578,17 @@ class MainWindow(QMainWindow):
             return
         decoded_batch = [msg for msg in batch if self._prepare_message(msg)]
 
-        # Batch GUI updates (much faster than per-message)
+        # Batch GUI updates (much faster than per-message); playback feeds
+        # the shadow overlay curves when live data is also present
         if decoded_batch:
-            self._graphic_view.process_messages(decoded_batch)
+            self._graphic_view.process_messages(decoded_batch, source="playback")
             self._trace_view.add_messages(decoded_batch)
 
     def _on_playback_stopped(self):
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
         self._progress.setVisible(False)
+        self._graphic_view.end_playback_overlay()
         if hasattr(self, '_playback_timer') and self._playback_timer:
             self._playback_timer.stop()
             self._playback_timer = None
@@ -591,6 +598,7 @@ class MainWindow(QMainWindow):
 
     def _on_playback_finished(self):
         self._progress.setVisible(False)
+        self._graphic_view.end_playback_overlay()
         self._play_btn.setEnabled(True)
         self._stop_play_btn.setEnabled(False)
         if hasattr(self, '_playback_timer') and self._playback_timer:

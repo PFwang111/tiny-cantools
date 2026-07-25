@@ -164,6 +164,24 @@ class LanePlotWidget(pg.GraphicsLayoutWidget):
         lane = self._lanes.get(name)
         return lane["curve"] if lane else None
 
+    def add_shadow(self, name: str, color: QColor) -> Optional[pg.PlotDataItem]:
+        """Add a dimmed playback-overlay curve to an existing lane."""
+        lane = self._lanes.get(name)
+        if lane is None:
+            return None
+        if lane.get("shadow") is not None:
+            return lane["shadow"]
+        pen_color = QColor(color)
+        pen_color.setAlpha(110)
+        shadow = lane["plot"].plot(pen=pg.mkPen(pen_color, width=1))
+        apply_curve_opts(shadow)
+        lane["shadow"] = shadow
+        return shadow
+
+    def shadow(self, name: str) -> Optional[pg.PlotDataItem]:
+        lane = self._lanes.get(name)
+        return lane.get("shadow") if lane else None
+
     def set_pen(self, name: str, color: QColor):
         lane = self._lanes.get(name)
         if lane:

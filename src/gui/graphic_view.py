@@ -82,6 +82,11 @@ class SignalPlotItem:
         self.max_points = max_points
         self.timestamps = deque(maxlen=max_points)
         self.values = deque(maxlen=max_points)
+        # Playback overlay buffers (PLY-006): same signal, shadow source.
+        # Timestamps are stored as-is (playback logs are 0-based), so the
+        # shadow aligns with live data on the shared "seconds since start" axis.
+        self.pb_timestamps = deque(maxlen=max_points)
+        self.pb_values = deque(maxlen=max_points)
         self.color = color or _PALETTE[0]
         self.is_discrete = is_discrete
         self.y_min = y_min
@@ -89,6 +94,8 @@ class SignalPlotItem:
         self.enum_labels = enum_labels
         self.plot_data_item = None   # curve in overlay mode
         self.lane_curve = None       # curve in lanes mode
+        self.shadow_curve = None     # playback shadow, overlay mode
+        self.lane_shadow = None      # playback shadow, lanes mode
         self.visible = True
         # Running stats (cheap scalar updates on add_point)
         self.current: Optional[float] = None
@@ -104,17 +111,32 @@ class SignalPlotItem:
         if self.run_max is None or value > self.run_max:
             self.run_max = value
 
+    def add_pb_point(self, timestamp: float, value: float):
+        self.pb_timestamps.append(timestamp)
+        self.pb_values.append(value)
+
     def clear(self):
         self.timestamps.clear()
         self.values.clear()
+        self.pb_timestamps.clear()
+        self.pb_values.clear()
         self.current = None
         self.run_min = None
         self.run_max = None
+
+    def clear_playback(self):
+        self.pb_timestamps.clear()
+        self.pb_values.clear()
 
     def get_data(self) -> Tuple[np.ndarray, np.ndarray]:
         if not self.timestamps:
             return np.array([]), np.array([])
         return np.array(self.timestamps), np.array(self.values)
+
+    def get_pb_data(self) -> Tuple[np.ndarray, np.ndarray]:
+        if not self.pb_timestamps:
+            return np.array([]), np.array([])
+        return np.array(self.pb_timestamps), np.array(self.pb_values)
 
     def value_at(self, timestamp: float) -> Optional[float]:
         """Value at (nearest sample before) the given timestamp."""
@@ -169,6 +191,7 @@ class GraphicView(QWidget):
         self._stats_tick = False
         self._last_readout = 0.0
         self._measure: Optional[MeasureCursors] = None
+        self._overlay_active = False  # True while playback overlays live data
         self._setup_ui()
 
     # ------------------------------------------------------------------ UI
@@ -423,6 +446,8 @@ class GraphicView(QWidget):
         plot_item = self._plots.pop(signal_name)
         if plot_item.plot_data_item:
             self._plot_widget.removeItem(plot_item.plot_data_item)
+        if plot_item.shadow_curve:
+            self._plot_widget.removeItem(plot_item.shadow_curve)
         self._lanes.remove_signal(signal_name)
         self._connect_first_lane_vb()
         self._free_color(plot_item.color)
@@ -435,10 +460,10 @@ class GraphicView(QWidget):
         plot_item = self._plots.get(signal_name)
         if plot_item:
             plot_item.visible = visible
-            if plot_item.plot_data_item:
-                plot_item.plot_data_item.setVisible(visible)
-            if plot_item.lane_curve:
-                plot_item.lane_curve.setVisible(visible)
+            for curve in (plot_item.plot_data_item, plot_item.lane_curve,
+                          plot_item.shadow_curve, plot_item.lane_shadow):
+                if curve is not None:
+                    curve.setVisible(visible)
 
     def _on_sidebar_color_changed(self, signal_name: str, color: QColor):
         plot_item = self._plots.get(signal_name)
@@ -464,10 +489,28 @@ class GraphicView(QWidget):
             self._epoch_base = None
         self._configure_time_axes(self._time_axis.mode)
 
-    def process_messages(self, msgs: list):
-        """Process multiple CAN messages in a batch (much faster than per-message)."""
+    def process_messages(self, msgs: list, source: str = "live"):
+        """Process multiple CAN messages in a batch (much faster than per-message).
+
+        source="live" feeds the main curves; source="playback" feeds the
+        dimmed overlay shadow curves (PLY-006) so playback can be compared
+        against live data on the shared relative-time axis.
+        """
         if self._paused or not msgs:
             return
+
+        if source == "playback" and self._overlay_active:
+            for msg in msgs:
+                rel_t = msg.timestamp  # playback logs are already 0-based
+                for sig_name, sig_value in msg.signals.items():
+                    plot_item = self._plots.get(f"{msg.name}.{sig_name}") or self._plots.get(sig_name)
+                    if plot_item is not None:
+                        self._ensure_shadow(plot_item)
+                        plot_item.add_pb_point(rel_t, sig_value.physical_value)
+                if self._last_timestamp is None or rel_t > self._last_timestamp:
+                    self._last_timestamp = rel_t
+            return
+
         for msg in msgs:
             self._ensure_time_base(msg)
             rel_t = msg.timestamp - self._t0
@@ -477,6 +520,23 @@ class GraphicView(QWidget):
                     plot_item.add_point(rel_t, sig_value.physical_value)
             if self._last_timestamp is None or rel_t > self._last_timestamp:
                 self._last_timestamp = rel_t
+
+    def _ensure_shadow(self, plot_item: SignalPlotItem):
+        """Lazily create the playback shadow curves for a signal."""
+        if plot_item.shadow_curve is None:
+            shadow_color = QColor(plot_item.color)
+            shadow_color.setAlpha(110)
+            plot_item.shadow_curve = self._plot_widget.plot(
+                pen=pg.mkPen(shadow_color, width=1),
+            )
+            apply_curve_opts(plot_item.shadow_curve)
+            plot_item.shadow_curve.setVisible(plot_item.visible)
+        if plot_item.lane_shadow is None:
+            plot_item.lane_shadow = self._lanes.add_shadow(
+                plot_item.name, plot_item.color
+            )
+            if plot_item.lane_shadow is not None:
+                plot_item.lane_shadow.setVisible(plot_item.visible)
 
     def process_message(self, msg: CANMessage):
         """Process a single CAN message and update all matching signals."""
@@ -509,11 +569,31 @@ class GraphicView(QWidget):
                 plot_item.plot_data_item.setData([], [])
             if plot_item.lane_curve:
                 plot_item.lane_curve.setData([], [])
+            if plot_item.shadow_curve:
+                plot_item.shadow_curve.setData([], [])
+            if plot_item.lane_shadow:
+                plot_item.lane_shadow.setData([], [])
         self._t0 = None
         self._epoch_base = None
         self._last_timestamp = None
+        self._overlay_active = False
         self._sidebar.clear_values()
         self._readout_label.setText("")
+
+    def begin_playback_overlay(self):
+        """Start a playback overlay session: clear only shadow (playback)
+        buffers so a new playback run can be compared against live data."""
+        self._overlay_active = True
+        for plot_item in self._plots.values():
+            plot_item.clear_playback()
+            if plot_item.shadow_curve:
+                plot_item.shadow_curve.setData([], [])
+            if plot_item.lane_shadow:
+                plot_item.lane_shadow.setData([], [])
+
+    def end_playback_overlay(self):
+        """End overlay mode (shadow data stays for visual review)."""
+        self._overlay_active = False
 
     def reset_time_base(self):
         """Re-base relative time on the next ingested message.
@@ -534,6 +614,9 @@ class GraphicView(QWidget):
 
     def _active_curve(self, plot_item: SignalPlotItem):
         return plot_item.lane_curve if self._lanes_active else plot_item.plot_data_item
+
+    def _active_shadow(self, plot_item: SignalPlotItem):
+        return plot_item.lane_shadow if self._lanes_active else plot_item.shadow_curve
 
     def _set_x_range(self, minimum: float, maximum: float):
         self._setting_range = True
@@ -557,22 +640,30 @@ class GraphicView(QWidget):
             min_time = max(0.0, max_time - self._time_window)
             for plot_item in self._plots.values():
                 curve = self._active_curve(plot_item)
-                if not plot_item.timestamps or curve is None:
-                    continue
-                t, v = plot_item.get_data()
-                mask = t >= min_time
-                if mask.any():
-                    curve.setData(t[mask], v[mask], skipFiniteCheck=True)
+                if plot_item.timestamps and curve is not None:
+                    t, v = plot_item.get_data()
+                    mask = t >= min_time
+                    if mask.any():
+                        curve.setData(t[mask], v[mask], skipFiniteCheck=True)
+                shadow = self._active_shadow(plot_item)
+                if plot_item.pb_timestamps and shadow is not None:
+                    t, v = plot_item.get_pb_data()
+                    mask = t >= min_time
+                    if mask.any():
+                        shadow.setData(t[mask], v[mask], skipFiniteCheck=True)
             self._set_x_range(min_time, max_time + 0.5)
         else:
             # Free pan/zoom (incl. Fit All): upload full buffers so data
             # outside the follow window stays visible
             for plot_item in self._plots.values():
                 curve = self._active_curve(plot_item)
-                if not plot_item.timestamps or curve is None:
-                    continue
-                t, v = plot_item.get_data()
-                curve.setData(t, v, skipFiniteCheck=True)
+                if plot_item.timestamps and curve is not None:
+                    t, v = plot_item.get_data()
+                    curve.setData(t, v, skipFiniteCheck=True)
+                shadow = self._active_shadow(plot_item)
+                if plot_item.pb_timestamps and shadow is not None:
+                    t, v = plot_item.get_pb_data()
+                    shadow.setData(t, v, skipFiniteCheck=True)
 
         if self._lanes_active:
             self._update_lane_y_ranges()
@@ -726,6 +817,10 @@ class GraphicView(QWidget):
             if plot_item.timestamps and curve is not None:
                 t, v = plot_item.get_data()
                 curve.setData(t, v, skipFiniteCheck=True)
+            shadow = self._active_shadow(plot_item)
+            if plot_item.pb_timestamps and shadow is not None:
+                t, v = plot_item.get_pb_data()
+                shadow.setData(t, v, skipFiniteCheck=True)
 
         if self._follow_mode and self._last_timestamp is not None:
             min_time = max(0.0, self._last_timestamp - self._time_window)
