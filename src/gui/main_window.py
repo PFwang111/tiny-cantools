@@ -34,6 +34,7 @@ from ..core.script_engine import ScriptEngine
 from .simulator_panel import SimulatorPanel
 from ..core.simulator import NodeSimulator
 from .control_panel import ControlPanel
+from .log_signals_panel import LogSignalsPanel
 from ..core.message import Direction
 
 logger = logging.getLogger(__name__)
@@ -288,7 +289,15 @@ class MainWindow(QMainWindow):
         control_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, control_dock)
 
-        # Tabify Send, Test, Signal Extractor, Watch, Stats, Scripts, Sim, Controls
+        # Log Signals analyzer dock (playback signal picker)
+        self._log_signals_panel = LogSignalsPanel(self)
+        log_sig_dock = QDockWidget("Log Signals", self)
+        log_sig_dock.setObjectName("logSignalsDock")
+        log_sig_dock.setWidget(self._log_signals_panel)
+        log_sig_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, log_sig_dock)
+
+        # Tabify all right-side docks
         self.tabifyDockWidget(send_dock, test_dock)
         self.tabifyDockWidget(test_dock, extractor_dock)
         self.tabifyDockWidget(extractor_dock, watch_dock)
@@ -296,6 +305,7 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(stats_dock, script_dock)
         self.tabifyDockWidget(script_dock, sim_dock)
         self.tabifyDockWidget(sim_dock, control_dock)
+        self.tabifyDockWidget(control_dock, log_sig_dock)
         send_dock.raise_()
 
         # Main area - splitter with Trace, Timeline and Graphic views
@@ -604,6 +614,10 @@ class MainWindow(QMainWindow):
         # Watch Panel alarms
         self._watch_panel.alarm_raised.connect(self._on_watch_alarm)
 
+        # Log Signals panel
+        self._log_signals_panel.plot_requested.connect(self._on_log_signals_plot)
+        self._log_signals_panel.reanalyze_requested.connect(self._analyze_current_log)
+
         # Timeline range selection
         self._timeline.range_changed.connect(self._on_timeline_range)
 
@@ -828,6 +842,8 @@ class MainWindow(QMainWindow):
         if log_messages:
             self._timeline.set_messages(log_messages)
             self._timeline.setVisible(True)
+            # Analyze the log's signals in the background for quick picking
+            self._log_signals_panel.analyze(log_messages, self._dbc_manager)
         # Start playback polling timer (50ms batch)
         self._playback_timer = QTimer(self)
         self._playback_timer.timeout.connect(self._on_playback_batch)
@@ -1020,6 +1036,25 @@ class MainWindow(QMainWindow):
             ):
                 added += 1
         self._statusbar.showMessage(f"Watching {added} signal(s)", 3000)
+
+    def _analyze_current_log(self):
+        """Re-run log signal analysis for the currently loaded log."""
+        log_messages = getattr(self._log_manager._core, "_messages", [])
+        if log_messages:
+            self._log_signals_panel.analyze(log_messages, self._dbc_manager)
+        else:
+            self._statusbar.showMessage("No playback log loaded", 3000)
+
+    def _on_log_signals_plot(self, full_names: list):
+        """Plot signals picked from the Log Signals panel."""
+        entries = []
+        for full_name in full_names:
+            if "." not in full_name:
+                continue
+            msg_name, sig_name = full_name.rsplit(".", 1)
+            entries.append(self._signal_plot_kwargs(msg_name, sig_name))
+        added = self._graphic_view.add_signals_batch(entries)
+        self._statusbar.showMessage(f"Added {added} signal(s) to plot", 3000)
 
     def _on_watch_alarm(self, signal_name: str, value: float):
         self._statusbar.showMessage(
