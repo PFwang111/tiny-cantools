@@ -2,7 +2,7 @@
 
 A lightweight, open-source CAN bus analysis tool providing core features similar to Vector CANoe/CANalyzer.
 
-> 📘 **文档**: [用户使用说明书](docs/USER_MANUAL.md) | [测试项清单](docs/TEST_PLAN.md) | [TODO/Roadmap](docs/TODO.md)
+> 📘 **文档**: [用户使用说明书](docs/USER_MANUAL.md) | [测试项清单](docs/TEST_PLAN.md) | [打包指南](docs/PACKAGING.md) | [TODO/Roadmap](docs/TODO.md)
 >
 > **v0.4.0**: CANoe 风格 Graphic（泳道/叠加、测量光标、阶梯线、导出）、深色主题、时间轴回放、在线叠加、信号监视告警、总线统计、ECU 节点仿真、虚拟控件、事件规则、故障注入、Python 脚本扩展。
 

@@ -49,3 +49,6 @@ dbc/*.dbc
 # OS
 .DS_Store
 Thumbs.db
+
+# Exception: demo log used by docs/tests (regenerable but shipped for QA)
+!tests/demo.asc
