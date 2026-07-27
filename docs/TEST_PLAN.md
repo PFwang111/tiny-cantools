@@ -69,6 +69,11 @@
 | GRAPH-013 | 有曲线 | CSV 导出 | CSV 首行 timestamp+信号名，数据行时间戳并集、无值留空 |
 | GRAPH-014 | Zoom 模式 | 框选一段区间 | 视图缩放到框选范围；取消 Zoom 恢复平移 |
 | GRAPH-015 | 高频数据 | cangen -g 1 -I 64 -L 8 -D r（约1000fps）+ 绘图 | UI 保持响应，绘图无死锁（降采样生效） |
+| GRAPH-016 | 已加 4+ 信号 | 点 Free → New Tile → 拖 2 个信号到 tile；再拖 2 个到空白区 | 两个浮动窗口各自显示本组曲线；空白区拖放自动新建 tile |
+| GRAPH-017 | Free 模式有 tile | 拖动 tile 标题栏移动、拖边角缩放、点 Tile/Cascade | 窗口自由布局；Tile 平铺整齐、Cascade 层叠 |
+| GRAPH-018 | Free 模式 | 把某信号从一 tile 拖到另一 tile | 信号移动到新 tile（单 tile 归属），旧 tile 移除该曲线 |
+| GRAPH-019 | Free 模式 | 关闭某 tile ✕ | tile 关闭，信号仍在绘图列表（Overlay/Lanes 仍可见） |
+| GRAPH-020 | Free 模式自定义布局后 | 重启应用并加载同 DBC | tile 数量/信号分组/位置尺寸全部恢复 |
 
 ## 5. 录制与回放（PLAY）
 
@@ -87,6 +92,11 @@
 | PLAY-011 | 回放过 epoch 时间戳日志 | 查看 Trace 首帧时间戳 | 显示 0.000000（归一化），悬停显示原始绝对时间 |
 | PLAY-012 | 无 | Tools → Channel Mapping 加 0→2 → 回放 | Trace 通道列显示 3（CH2+1）；重启应用映射仍在 |
 | PLAY-013 | 无 | 回放不存在/损坏文件 | 提示无消息或失败，不崩溃 |
+| PLAY-014 | 回放 demo.asc | 观察 Log Signals 面板 | 自动分析完成：18 个信号，帧数精确（EngineSpeed=601），含 sparkline |
+| PLAY-015 | 回放真实 BLF | 观察 Log Signals 面板 | ≤10s 内列出 200+ 信号，帧数为估计值（~N），状态行提示采样比例 |
+| PLAY-016 | Log Signals 有结果 | 双击某信号行 | 该信号加入绘图（带 DBC 单位/枚举元数据） |
+| PLAY-017 | Log Signals 有结果 | 过滤框输入 `engspd`；多选后 Plot Selected | 过滤生效；选中信号批量加入绘图 |
+| PLAY-018 | 分析大日志中 | 点 Cancel | 分析终止，按钮恢复，可重新 Analyze |
 
 ## 6. 信号监视与告警（WCH）
 

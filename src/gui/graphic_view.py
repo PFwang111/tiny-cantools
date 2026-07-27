@@ -30,6 +30,7 @@ from .widgets.plot_sidebar import PlotSidebar
 from .widgets.crosshair import Crosshair
 from .widgets.lane_plot import LanePlotWidget, apply_curve_opts
 from .widgets.measure_cursors import MeasureCursors
+from .widgets.plot_workspace import PlotWorkspace
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,8 @@ class SignalPlotItem:
         self.lane_curve = None       # curve in lanes mode
         self.shadow_curve = None     # playback shadow, overlay mode
         self.lane_shadow = None      # playback shadow, lanes mode
+        self.tile_curve = None       # curve in free-workspace tile
+        self.tile_id: Optional[int] = None  # owning tile (single-tile rule)
         self.visible = True
         # Running stats (cheap scalar updates on add_point)
         self.current: Optional[float] = None
@@ -176,6 +179,7 @@ class GraphicView(QWidget):
     signal_added = Signal(str)     # signal full name added
     signal_removed = Signal(str)   # signal full name removed
     signals_dropped = Signal(list)  # list of {"db", "msg", "signal"} dicts
+    tile_assign_requested = Signal(int, list)  # tile_id, [{db,msg,signal}]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -192,6 +196,7 @@ class GraphicView(QWidget):
         self._last_readout = 0.0
         self._measure: Optional[MeasureCursors] = None
         self._overlay_active = False  # True while playback overlays live data
+        self._pending_workspace: list = []
         self._setup_ui()
 
     # ------------------------------------------------------------------ UI
@@ -245,6 +250,12 @@ class GraphicView(QWidget):
         self._lanes_btn.setToolTip("Stacked per-signal lanes (CANoe style)")
         self._lanes_btn.toggled.connect(self._on_lanes_toggle)
         toolbar.addWidget(self._lanes_btn)
+
+        self._free_btn = QPushButton("Free")
+        self._free_btn.setCheckable(True)
+        self._free_btn.setToolTip("Free-layout workspace: draggable plot tiles")
+        self._free_btn.toggled.connect(self._on_free_toggle)
+        toolbar.addWidget(self._free_btn)
 
         self._export_png_btn = QPushButton("PNG")
         self._export_png_btn.setToolTip("Export plot as PNG image")
@@ -315,9 +326,16 @@ class GraphicView(QWidget):
         self._lanes_container.setWidgetResizable(True)
         self._lanes_container.setWidget(self._lanes)
 
+        # Free mode: draggable plot tiles (QMdiArea workspace)
+        self._workspace = PlotWorkspace()
+        self._workspace.tile_signal_dropped.connect(self._on_ws_tile_drop)
+        self._workspace.new_tile_dropped.connect(self._on_ws_new_tile)
+        self._workspace.tile_closed.connect(self._on_ws_tile_closed)
+
         self._stack = QStackedWidget()
         self._stack.addWidget(self._plot_widget)      # overlay mode
         self._stack.addWidget(self._lanes_container)  # lanes mode
+        self._stack.addWidget(self._workspace)        # free mode
         splitter.addWidget(self._stack)
 
         splitter.setStretchFactor(0, 0)
@@ -448,6 +466,8 @@ class GraphicView(QWidget):
             self._plot_widget.removeItem(plot_item.plot_data_item)
         if plot_item.shadow_curve:
             self._plot_widget.removeItem(plot_item.shadow_curve)
+        if plot_item.tile_id is not None:
+            self._workspace.remove_signal_from_tile(plot_item.tile_id, signal_name)
         self._lanes.remove_signal(signal_name)
         self._connect_first_lane_vb()
         self._free_color(plot_item.color)
@@ -461,7 +481,8 @@ class GraphicView(QWidget):
         if plot_item:
             plot_item.visible = visible
             for curve in (plot_item.plot_data_item, plot_item.lane_curve,
-                          plot_item.shadow_curve, plot_item.lane_shadow):
+                          plot_item.shadow_curve, plot_item.lane_shadow,
+                          plot_item.tile_curve):
                 if curve is not None:
                     curve.setVisible(visible)
 
@@ -470,8 +491,11 @@ class GraphicView(QWidget):
         if plot_item:
             self._free_color(plot_item.color)
             plot_item.color = color
+            pen = pg.mkPen(color=color, width=2)
             if plot_item.plot_data_item:
-                plot_item.plot_data_item.setPen(pg.mkPen(color=color, width=2))
+                plot_item.plot_data_item.setPen(pen)
+            if plot_item.tile_curve:
+                plot_item.tile_curve.setPen(pen)
             self._lanes.set_pen(signal_name, color)
             self._sidebar.set_color(signal_name, color)
 
@@ -573,6 +597,8 @@ class GraphicView(QWidget):
                 plot_item.shadow_curve.setData([], [])
             if plot_item.lane_shadow:
                 plot_item.lane_shadow.setData([], [])
+            if plot_item.tile_curve:
+                plot_item.tile_curve.setData([], [])
         self._t0 = None
         self._epoch_base = None
         self._last_timestamp = None
@@ -612,16 +638,44 @@ class GraphicView(QWidget):
     def _lanes_active(self) -> bool:
         return self._stack.currentWidget() == self._lanes_container
 
+    @property
+    def _free_active(self) -> bool:
+        return self._stack.currentWidget() == self._workspace
+
+    @property
+    def _mode(self) -> str:
+        if self._lanes_active:
+            return "lanes"
+        if self._free_active:
+            return "free"
+        return "overlay"
+
     def _active_curve(self, plot_item: SignalPlotItem):
-        return plot_item.lane_curve if self._lanes_active else plot_item.plot_data_item
+        if self._lanes_active:
+            return plot_item.lane_curve
+        if self._free_active:
+            return plot_item.tile_curve
+        return plot_item.plot_data_item
 
     def _active_shadow(self, plot_item: SignalPlotItem):
+        # Playback shadows render in overlay and lanes modes
         return plot_item.lane_shadow if self._lanes_active else plot_item.shadow_curve
+
+    def _current_view_boxes(self) -> list:
+        if self._lanes_active:
+            vb = self._lanes.first_view_box()
+            return [vb] if vb is not None else []
+        if self._free_active:
+            return [t.plot_widget.getViewBox() for t in self._workspace.tiles()]
+        return [self._plot_widget.getViewBox()]
 
     def _set_x_range(self, minimum: float, maximum: float):
         self._setting_range = True
         try:
-            if self._lanes_active:
+            if self._free_active:
+                for tile in self._workspace.tiles():
+                    tile.plot_widget.setXRange(minimum, maximum, padding=0)
+            elif self._lanes_active:
                 self._lanes.set_x_range(minimum, maximum)
             else:
                 self._plot_widget.setXRange(minimum, maximum, padding=0)
@@ -796,19 +850,31 @@ class GraphicView(QWidget):
         self._lanes.set_mouse_mode(mode)
 
     def _on_lanes_toggle(self, checked: bool):
-        """Switch between overlay and stacked-lane rendering."""
+        if checked and self._free_btn.isChecked():
+            self._free_btn.setChecked(False)
+        self._switch_mode("lanes" if checked else "overlay")
+
+    def _on_free_toggle(self, checked: bool):
+        if checked and self._lanes_btn.isChecked():
+            self._lanes_btn.setChecked(False)
+        self._switch_mode("free" if checked else "overlay")
+
+    def _switch_mode(self, mode: str):
+        """Switch between overlay / lanes / free rendering."""
         # Capture the outgoing mode's X range so the new mode keeps context
         old_range = None
-        if checked:
-            old_range = self._plot_widget.getViewBox().viewRange()[0]
-        else:
-            vb = self._lanes.first_view_box()
-            if vb is not None:
-                old_range = vb.viewRange()[0]
+        boxes = self._current_view_boxes()
+        if boxes:
+            old_range = boxes[0].viewRange()[0]
 
-        self._stack.setCurrentWidget(self._lanes_container if checked else self._plot_widget)
-        self._crosshair.set_visible(not checked)
-        if not checked:
+        widget = {
+            "overlay": self._plot_widget,
+            "lanes": self._lanes_container,
+            "free": self._workspace,
+        }[mode]
+        self._stack.setCurrentWidget(widget)
+        self._crosshair.set_visible(mode == "overlay")
+        if mode != "lanes":
             self._lanes.set_cursor_x(None)
 
         # Newly shown mode has stale curves — upload everything once
@@ -827,6 +893,79 @@ class GraphicView(QWidget):
             self._set_x_range(min_time, self._last_timestamp + 0.5)
         elif old_range and old_range[1] > old_range[0]:
             self._set_x_range(old_range[0], old_range[1])
+
+    # ---------------------------------------------------------- workspace
+
+    def _on_ws_tile_drop(self, tile_id: int, entries: list):
+        self.tile_assign_requested.emit(tile_id, entries)
+
+    def _on_ws_new_tile(self, entries: list):
+        tile = self._workspace.add_tile()
+        self._hook_tile_vb(tile)
+        self.tile_assign_requested.emit(tile.tile_id, entries)
+
+    def _on_ws_tile_closed(self, tile_id: int):
+        for plot_item in self._plots.values():
+            if plot_item.tile_id == tile_id:
+                plot_item.tile_id = None
+                plot_item.tile_curve = None
+
+    def _hook_tile_vb(self, tile):
+        tile.plot_widget.getViewBox().sigRangeChanged.connect(self._on_range_changed)
+
+    def assign_signal_to_tile(self, tile_id: int, signal_name: str) -> bool:
+        """Assign a plotted signal to a workspace tile (single-tile rule)."""
+        plot_item = self._plots.get(signal_name)
+        tile = self._workspace.get_tile(tile_id)
+        if plot_item is None or tile is None:
+            return False
+        if plot_item.tile_id == tile_id:
+            return True
+        if plot_item.tile_id is not None:
+            self._workspace.remove_signal_from_tile(plot_item.tile_id, signal_name)
+            plot_item.tile_curve = None
+        if not self._workspace.add_signal_to_tile(tile_id, signal_name):
+            return False
+
+        plot_item.tile_id = tile_id
+        curve_kwargs = {"pen": pg.mkPen(color=plot_item.color, width=2)}
+        if plot_item.is_discrete:
+            curve_kwargs["stepMode"] = "right"
+        curve = tile.plot_widget.plot(**curve_kwargs)
+        apply_curve_opts(curve)
+        curve.setVisible(plot_item.visible)
+        self._workspace.assign_curve(tile_id, signal_name, curve)
+        plot_item.tile_curve = curve
+        # Current data snapshot into the new tile curve
+        if plot_item.timestamps:
+            t, v = plot_item.get_data()
+            curve.setData(t, v, skipFiniteCheck=True)
+        return True
+
+    def restore_workspace_layout(self, layout_config: list):
+        """Recreate tiles from persisted layout and assign signals."""
+        if not layout_config:
+            return
+        self._workspace.close_all()
+        for entry in layout_config:
+            geometry = entry.get("geometry")
+            tile = self._workspace.add_tile(
+                geometry=tuple(geometry) if geometry else None
+            )
+            self._hook_tile_vb(tile)
+            for name in entry.get("signals", []):
+                if name in self._plots:
+                    self.assign_signal_to_tile(tile.tile_id, name)
+
+    def get_workspace_layout(self) -> list:
+        return self._workspace.get_layout_config()
+
+    def restore_pending_workspace(self):
+        """Apply the workspace layout saved by apply_view_config (once)."""
+        cfg = self._pending_workspace
+        if cfg:
+            self._pending_workspace = []
+            self.restore_workspace_layout(cfg)
 
     def _on_fit_all(self):
         if self._last_timestamp is None:
@@ -909,8 +1048,10 @@ class GraphicView(QWidget):
         return {
             "window": self._time_window,
             "follow": self._follow_mode,
-            "lanes": self._lanes_btn.isChecked(),
+            "mode": self._mode,
+            "lanes": self._lanes_btn.isChecked(),  # backward compat
             "time_base": self._timebase_combo.currentText(),
+            "workspace": self.get_workspace_layout(),
             "signals": [
                 {
                     "name": p.name,
@@ -923,7 +1064,7 @@ class GraphicView(QWidget):
         }
 
     def apply_view_config(self, cfg: dict):
-        """Restore view-level settings (window/follow/lanes/time base)."""
+        """Restore view-level settings (window/follow/mode/time base)."""
         if not cfg:
             return
         try:
@@ -934,7 +1075,13 @@ class GraphicView(QWidget):
         time_base = cfg.get("time_base")
         if time_base in ("Relative", "Absolute"):
             self._timebase_combo.setCurrentText(time_base)
-        self._lanes_btn.setChecked(bool(cfg.get("lanes", False)))
+        # Mode: new "mode" string wins; fall back to legacy "lanes" bool
+        mode = cfg.get("mode")
+        if mode not in ("overlay", "lanes", "free"):
+            mode = "lanes" if cfg.get("lanes") else "overlay"
+        self._lanes_btn.setChecked(mode == "lanes")
+        self._free_btn.setChecked(mode == "free")
+        self._pending_workspace = cfg.get("workspace", [])
 
     def get_plotted_signals(self) -> List[str]:
         return list(self._plots.keys())

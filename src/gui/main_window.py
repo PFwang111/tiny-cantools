@@ -610,6 +610,7 @@ class MainWindow(QMainWindow):
 
         # Graphic View drag & drop
         self._graphic_view.signals_dropped.connect(self._on_signals_dropped)
+        self._graphic_view.tile_assign_requested.connect(self._on_tile_assign)
 
         # Watch Panel alarms
         self._watch_panel.alarm_raised.connect(self._on_watch_alarm)
@@ -905,6 +906,7 @@ class MainWindow(QMainWindow):
         self._signal_extractor_panel.on_dbc_loaded()
         self._simulator_panel.refresh_nodes()
         self._restore_plot_signals()
+        self._graphic_view.restore_pending_workspace()
 
     def _on_dbc_unloaded(self, name: str):
         self._dbc_label.setText(f"DBC: {len(self._dbc_manager.get_database_names())}")
@@ -1021,6 +1023,17 @@ class MainWindow(QMainWindow):
         ]
         added = self._graphic_view.add_signals_batch(kwargs_list)
         self._statusbar.showMessage(f"Added {added} signal(s) to plot", 3000)
+
+    def _on_tile_assign(self, tile_id: int, entries: list):
+        """Add dropped signals and assign them to a workspace tile."""
+        for e in entries:
+            if "msg" not in e or "signal" not in e:
+                continue
+            kwargs = self._signal_plot_kwargs(e["msg"], e["signal"])
+            name = kwargs["signal_name"]
+            if name not in self._graphic_view.get_plotted_signals():
+                self._graphic_view.add_signal(**kwargs)
+            self._graphic_view.assign_signal_to_tile(tile_id, name)
 
     def _on_signals_watch_requested(self, signals: list):
         """Add signals to the watch panel from the DBC browser."""
@@ -1223,6 +1236,7 @@ class MainWindow(QMainWindow):
         self._graphic_view.apply_view_config(graphic_cfg)
         self._pending_plot_signals = graphic_cfg.get("signals", [])
         self._restore_plot_signals()
+        self._graphic_view.restore_pending_workspace()
 
         # Watch panel
         self._watch_panel.apply_config(project.get("watch", []))
